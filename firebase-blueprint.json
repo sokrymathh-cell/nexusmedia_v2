@@ -1,0 +1,50 @@
+{
+  "entities": {
+    "Model": {
+      "collection": "models",
+      "fields": {
+        "RecID": { "type": "string", "description": "Unique model primary key" },
+        "Name": { "type": "string", "description": "Performer name" },
+        "ActorsProfile": { "type": "string", "description": "Avatar/profile photo URL" },
+        "Description": { "type": "string", "description": "Biography & summary" },
+        "Role": { "type": "string", "description": "Actor | Actress" },
+        "BirthYear": { "type": "number", "description": "Birth year" },
+        "Nationality": { "type": "string", "description": "Nationality or country" }
+      }
+    },
+    "Photo": {
+      "collection": "photos",
+      "fields": {
+        "RecID": { "type": "string", "description": "Unique photo primary key" },
+        "Description": { "type": "string", "description": "Photo caption or description" },
+        "ImageURL": { "type": "string", "description": "Direct image URL" },
+        "ActorsRecID": { "type": "string", "description": "Foreign key pointing to models.RecID" }
+      }
+    },
+    "Video": {
+      "collection": "videos",
+      "fields": {
+        "RecID": { "type": "string", "description": "Unique video primary key" },
+        "Code": { "type": "string", "description": "Release code (e.g. AB-102)" },
+        "Title": { "type": "string", "description": "Video release title" },
+        "Description": { "type": "string", "description": "Video description or notes" },
+        "MovieProfile": { "type": "string", "description": "Poster / thumbnail image URL" },
+        "Years": { "type": "number", "description": "Release year" },
+        "Duration": { "type": "number", "description": "Duration in minutes" },
+        "ActorsRecID": { "type": "string", "description": "Foreign key pointing to models.RecID" },
+        "StudioRecID": { "type": "string", "description": "Foreign key pointing to studios.RecID" }
+      }
+    },
+    "SocialLink": {
+      "collection": "social_links",
+      "fields": {
+        "RecID": { "type": "string", "description": "Unique social link primary key" },
+        "ActorsRecID": { "type": "string", "description": "Foreign key pointing to models.RecID" },
+        "Platform": { "type": "string", "description": "Platform identifier (instagram, twitter, onlyfans, custom)" },
+        "Label": { "type": "string", "description": "Display label for link pill" },
+        "URL": { "type": "string", "description": "External social media or website URL" },
+        "CustomIcon": { "type": "string", "description": "Optional icon or color theme preset" }
+      }
+    }
+  }
+}

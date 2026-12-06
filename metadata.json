@@ -1,0 +1,6 @@
+{
+  "name": "NexusMedia - Media & Actor Directory",
+  "description": "A modern, high-performance dark-themed media and actor directory web application with rich profiles, video streaming, photo galleries, and admin management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

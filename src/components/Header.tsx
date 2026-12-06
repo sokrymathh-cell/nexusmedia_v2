@@ -1,0 +1,196 @@
+import React, { useState, useEffect } from 'react';
+import { Eye, EyeOff, Search, Plus, ShieldCheck, Maximize, Minimize, Video, Database, RefreshCw, Clapperboard } from 'lucide-react';
+import { useApp } from '../context/AppContext';
+
+export const Header: React.FC = () => {
+  const { 
+    blurMode, 
+    toggleBlurMode, 
+    openSearchModal, 
+    navigate, 
+    currentRoute,
+    isDbLoading,
+    isDbSaving,
+    isDbSource,
+    dbSyncStatus,
+    refreshFromDatabase 
+  } = useApp();
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, []);
+
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    } else {
+      if (document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+  };
+
+  return (
+    <header className="sticky top-0 z-30 w-full bg-zinc-950/85 backdrop-blur-md border-b border-zinc-800/80 px-3 sm:px-6 md:px-8 lg:px-10 py-2.5 sm:py-3 transition-colors">
+      <div className="w-full flex items-center justify-between gap-2 sm:gap-3 md:gap-4 min-w-0">
+        {/* Left: Branding & Quick Links */}
+        <div className="flex items-center gap-2 sm:gap-3 lg:gap-5 min-w-0 shrink-0">
+          <div 
+            onClick={() => navigate('home')}
+            className="cursor-pointer flex items-center gap-2 sm:gap-2.5 select-none group shrink-0"
+          >
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-amber-500 via-orange-500 to-emerald-400 p-0.5 shadow-md shadow-orange-500/20 group-hover:scale-105 transition-all flex items-center justify-center shrink-0">
+              <div className="w-full h-full bg-zinc-950 rounded-[10px] flex items-center justify-center overflow-hidden p-1">
+                <img src="/favicon.svg" alt="Magic Logo" className="w-full h-full object-contain" />
+              </div>
+            </div>
+            <div className="flex items-center tracking-tight">
+              <span className="text-lg sm:text-xl md:text-2xl font-black text-zinc-100 group-hover:text-white transition-colors">
+                Magic
+              </span>
+              <span className="relative ml-1 px-1.5 sm:px-2 py-0.5 rounded-md bg-gradient-to-r from-amber-500 to-orange-500 text-zinc-950 font-black text-xs sm:text-sm md:text-base tracking-wide shadow-md shadow-orange-500/20 transform group-hover:scale-105 transition-transform">
+                mir
+              </span>
+            </div>
+            <span className="hidden xl:inline-flex items-center gap-1.5 ml-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-zinc-900 border border-zinc-700/60 text-zinc-400 whitespace-nowrap">
+              <ShieldCheck className="w-3 h-3 text-emerald-400" />
+              Pro Directory
+            </span>
+          </div>
+
+          {/* Videos Shortcut Pill */}
+          <button
+            onClick={() => navigate('videos')}
+            className={`hidden lg:flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-bold transition-all border whitespace-nowrap shrink-0 ${
+              currentRoute === 'videos'
+                ? 'bg-purple-500/20 text-purple-400 border-purple-500/40'
+                : 'bg-zinc-900/80 text-zinc-400 hover:text-zinc-200 border-zinc-800 hover:border-zinc-700'
+            }`}
+          >
+            <Video className="w-3.5 h-3.5" />
+            <span>All Videos</span>
+          </button>
+
+          {/* FB Reels Feed Shortcut Pill */}
+          <button
+            onClick={() => navigate('reels')}
+            className={`hidden lg:flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-bold transition-all border whitespace-nowrap shrink-0 ${
+              currentRoute === 'reels'
+                ? 'bg-rose-500/20 text-rose-400 border-rose-500/40 animate-pulse'
+                : 'bg-zinc-900/80 text-rose-400/90 hover:text-rose-300 border-zinc-800 hover:border-rose-500/40'
+            }`}
+          >
+            <Clapperboard className="w-3.5 h-3.5 text-rose-400" />
+            <span>Reels Feed</span>
+          </button>
+
+          {/* Live Database Status Indicator Button */}
+          <button
+            onClick={() => refreshFromDatabase()}
+            className={`hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-mono font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              isDbSource
+                ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-400 hover:bg-emerald-900/80'
+                : 'bg-zinc-900/90 border-zinc-700 text-zinc-300 hover:bg-zinc-800'
+            }`}
+            title={dbSyncStatus || 'Connected to PostgreSQL. Click to refresh tables'}
+          >
+            <span className="flex h-2 w-2 relative">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+            </span>
+            <Database className="w-3.5 h-3.5 text-emerald-400" />
+            <span>DB Live</span>
+            <RefreshCw className={`w-3 h-3 ml-0.5 text-zinc-400 hover:text-emerald-300 ${isDbLoading || isDbSaving ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+
+        {/* Center: Search Trigger (Command Palette bar) */}
+        <div className="hidden sm:flex flex-1 min-w-0 max-w-md mx-1 md:mx-2">
+          <button
+            onClick={openSearchModal}
+            className="w-full min-w-0 flex items-center justify-between gap-2 px-3 py-1.5 sm:py-2 rounded-xl bg-zinc-900/90 hover:bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-400 text-xs sm:text-sm transition-all shadow-inner group"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Search className="w-4 h-4 shrink-0 text-zinc-500 group-hover:text-emerald-400 transition-colors" />
+              <span className="text-zinc-400 group-hover:text-zinc-300 truncate">Search actors, videos, studios...</span>
+            </div>
+            <kbd className="hidden md:inline-flex shrink-0 items-center gap-0.5 px-2 py-0.5 rounded bg-zinc-800 text-[11px] font-mono text-zinc-400 border border-zinc-700/60">
+              ⌘K
+            </kbd>
+          </button>
+        </div>
+
+        {/* Right: Mobile Search, Blur Mode Toggle, Fullscreen & Quick Actions */}
+        <div className="flex items-center gap-1.5 sm:gap-2 md:gap-3 shrink-0">
+          {/* Mobile Search Button */}
+          <button
+            onClick={openSearchModal}
+            className="sm:hidden p-2 rounded-xl bg-zinc-900/90 text-zinc-400 hover:text-emerald-400 border border-zinc-800 transition-all"
+            title="Search directory"
+            aria-label="Search directory"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+
+          {/* Fullscreen Button */}
+          <button
+            onClick={toggleFullscreen}
+            className={`hidden sm:inline-flex p-2 rounded-xl border transition-all ${
+              isFullscreen
+                ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+                : 'bg-zinc-900/90 text-zinc-400 hover:text-zinc-200 border-zinc-800 hover:border-zinc-700'
+            }`}
+            title={isFullscreen ? 'Exit Full Screen' : 'Enter Full Screen'}
+          >
+            {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+          </button>
+
+          {/* Blur Toggle Pill */}
+          <button
+            onClick={toggleBlurMode}
+            className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-full text-xs md:text-sm font-semibold transition-all duration-300 border whitespace-nowrap ${
+              blurMode
+                ? 'bg-amber-500/15 text-amber-300 border-amber-500/40 shadow-lg shadow-amber-500/10'
+                : 'bg-zinc-900/90 text-zinc-300 border-zinc-800 hover:border-zinc-700 hover:text-white'
+            }`}
+            title={blurMode ? 'Blur is ON - Hover over media to view clearly' : 'Blur is OFF - Click to enable safe preview mode'}
+          >
+            {blurMode ? (
+              <>
+                <EyeOff className="w-3.5 h-3.5 text-amber-400 animate-pulse shrink-0" />
+                <span className="hidden sm:inline">Blur: <strong className="text-amber-400 font-bold">ON</strong></span>
+                <span className="sm:hidden text-amber-400 font-bold">ON</span>
+              </>
+            ) : (
+              <>
+                <Eye className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <span className="hidden sm:inline">Blur: <strong className="text-zinc-400 font-bold">OFF</strong></span>
+                <span className="sm:hidden text-zinc-400 font-bold">OFF</span>
+              </>
+            )}
+          </button>
+
+          {/* Quick Add Model/Media */}
+          <button
+            onClick={() => navigate('admin')}
+            className="flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs md:text-sm font-bold shadow-md shadow-emerald-500/20 hover:shadow-emerald-500/30 transition-all hover:scale-[1.02] active:scale-[0.98] whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
+            <span className="hidden sm:inline">Add Media</span>
+          </button>
+
+          {/* User Profile avatar */}
+          <div className="hidden sm:flex w-8 h-8 rounded-full bg-gradient-to-tr from-zinc-700 to-zinc-800 border border-zinc-700 items-center justify-center text-xs font-bold text-zinc-300 shadow shrink-0">
+            AD
+          </div>
+        </div>
+      </div>
+    </header>
+  );
+};
+
