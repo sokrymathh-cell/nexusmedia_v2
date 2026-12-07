@@ -1,11 +1,11 @@
 import React, { useState, useMemo } from 'react';
-import { Users, Search, Filter, Plus, Sparkles, SlidersHorizontal, ArrowUpDown, Database, RefreshCw } from 'lucide-react';
+import { Users, Search, Filter, Plus, Sparkles, SlidersHorizontal, ArrowUpDown, Database, RefreshCw, Shield } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ModelCard } from '../components/ModelCard';
 import { getCountryFlag } from '../utils/helpers';
 
 export const ModelsPage: React.FC = () => {
-  const { models, studios, navigate, refreshFromDatabase, isDbLoading } = useApp();
+  const { models, studios, navigate, refreshFromDatabase, isDbLoading, vaultUnlocked, openVaultModal } = useApp();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRole, setSelectedRole] = useState('All');
@@ -25,6 +25,16 @@ export const ModelsPage: React.FC = () => {
   const filteredModels = useMemo(() => {
     return models
       .filter((m) => {
+        // Vault filter
+        if (selectedRole === 'Vault') {
+          return Boolean(m.isVaulted);
+        }
+
+        // If vault is locked, vaulted models are hidden
+        if (!vaultUnlocked && m.isVaulted) {
+          return false;
+        }
+
         // Search query
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase();
@@ -58,7 +68,7 @@ export const ModelsPage: React.FC = () => {
         if (sortBy === 'photos') return (b.photos?.length || 0) - (a.photos?.length || 0);
         return 0;
       });
-  }, [models, searchQuery, selectedRole, selectedNationality, selectedStudio, sortBy]);
+  }, [models, searchQuery, selectedRole, selectedNationality, selectedStudio, sortBy, vaultUnlocked]);
 
   return (
     <div className="space-y-6 pb-12 animate-in fade-in duration-300">
@@ -136,6 +146,28 @@ export const ModelsPage: React.FC = () => {
                 {role}
               </button>
             ))}
+
+            {/* Vault Filter Tab */}
+            <button
+              onClick={() => {
+                if (!vaultUnlocked) {
+                  openVaultModal();
+                } else {
+                  setSelectedRole(selectedRole === 'Vault' ? 'All' : 'Vault');
+                }
+              }}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                selectedRole === 'Vault'
+                  ? 'bg-emerald-500 text-zinc-950 font-bold shadow-sm shadow-emerald-500/20'
+                  : vaultUnlocked
+                  ? 'text-emerald-400 hover:bg-emerald-500/10'
+                  : 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-900'
+              }`}
+              title={vaultUnlocked ? 'Filter Vault models' : 'Click to unlock Vault with PIN code'}
+            >
+              <Shield className={`w-3.5 h-3.5 ${vaultUnlocked ? 'text-emerald-400' : 'text-zinc-500'}`} />
+              <span>Vault {vaultUnlocked ? `(${models.filter(m => m.isVaulted).length})` : '🔒'}</span>
+            </button>
           </div>
         </div>
 

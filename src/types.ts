@@ -86,11 +86,13 @@ export interface Model {
   rating?: number;
   tags?: string[];
   viewsCount?: number;
+  isVaulted?: boolean;
+  isFavorite?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }
 
-export type NavRoute = 'home' | 'videos' | 'models' | 'model-detail' | 'studios' | 'gallery' | 'reels' | 'admin';
+export type NavRoute = 'home' | 'videos' | 'models' | 'model-detail' | 'studios' | 'gallery' | 'reels' | 'admin' | 'vault' | 'favorites';
 
 export interface FilterOptions {
   searchQuery: string;

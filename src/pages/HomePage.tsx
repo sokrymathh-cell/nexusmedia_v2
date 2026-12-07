@@ -6,11 +6,15 @@ import { resolveMediaUrl } from '../utils/helpers';
 import { Photo, Video } from '../types';
 
 export const HomePage: React.FC = () => {
-  const { allVideos, allPhotos, models, navigate, openVideoPlayer, openLightbox, blurMode } = useApp();
+  const { allVideos, allPhotos, models, navigate, openVideoPlayer, openLightbox, blurMode, vaultUnlocked } = useApp();
   const [activeFilter, setActiveFilter] = useState<'all' | 'videos' | 'photos' | '4k' | 'recent'>('all');
 
+  const visibleModels = useMemo(() => {
+    return vaultUnlocked ? models : models.filter((m) => !m.isVaulted);
+  }, [models, vaultUnlocked]);
+
   const featuredVideo = allVideos[0];
-  const spotlightModels = models.slice(0, 6);
+  const spotlightModels = visibleModels.slice(0, 6);
 
   // Merged Media (Images & Videos) in one unified list
   const mergedMedia = useMemo(() => {
@@ -150,7 +154,7 @@ export const HomePage: React.FC = () => {
             onClick={() => navigate('models')}
             className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 group whitespace-nowrap shrink-0"
           >
-            <span>View All Models ({models.length})</span>
+            <span>View All Models ({visibleModels.length})</span>
             <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
           </button>
         </div>

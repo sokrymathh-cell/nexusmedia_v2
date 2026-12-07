@@ -28,6 +28,8 @@ export interface ModelRecord {
   rating?: number;
   tags?: string[] | any;
   views_count?: number;
+  is_vaulted?: boolean;
+  is_favorite?: boolean;
   created_at?: string;
   updated_at?: string;
 }
@@ -85,6 +87,8 @@ export interface ModelWithRelations {
   rating?: number;
   tags?: string[];
   viewsCount?: number;
+  isVaulted?: boolean;
+  isFavorite?: boolean;
   createdAt?: string;
   updatedAt?: string;
   photos: any[];
@@ -437,6 +441,8 @@ export class ModelRepository {
         m.rating::float as "rating",
         m.tags,
         m.views_count as "viewsCount",
+        m.is_vaulted as "isVaulted",
+        m.is_favorite as "isFavorite",
         m.created_at as "createdAt",
         m.updated_at as "updatedAt",
         s.name as "studioName"
@@ -509,7 +515,7 @@ export class ModelRepository {
         m.id, m.name, m.role, m.birth_year as "birthYear", m.nationality, 
         m.studio_id as "studioId", m.bio, m.avatar_url as "avatarUrl", 
         m.banner_url as "bannerUrl", m.rating::float as "rating", m.tags, 
-        m.views_count as "viewsCount", m.created_at as "createdAt", m.updated_at as "updatedAt"
+        m.views_count as "viewsCount", m.is_vaulted as "isVaulted", m.is_favorite as "isFavorite", m.created_at as "createdAt", m.updated_at as "updatedAt"
       FROM models m WHERE m.id = $1`,
       [id]
     );
@@ -557,6 +563,8 @@ export class ModelRepository {
       const rating = Number(modelData.rating) || existing?.rating || 4.9;
       const tags = Array.isArray(modelData.tags) ? modelData.tags : (existing?.tags || [nationality, role]);
       const viewsCount = Number(modelData.viewsCount) || existing?.viewsCount || 1000;
+      const isVaulted = modelData.isVaulted !== undefined ? Boolean(modelData.isVaulted) : (existing?.isVaulted ?? false);
+      const isFavorite = modelData.isFavorite !== undefined ? Boolean(modelData.isFavorite) : (existing?.isFavorite ?? false);
       const now = new Date().toISOString();
 
       const photos = (modelData.photos ?? existing?.photos ?? [])
@@ -635,6 +643,8 @@ export class ModelRepository {
         rating,
         tags,
         viewsCount,
+        isVaulted,
+        isFavorite,
         createdAt: existing?.createdAt || now,
         updatedAt: now,
         photos,
@@ -661,11 +671,13 @@ export class ModelRepository {
       const rating = Number(modelData.rating) || 4.90;
       const tags = JSON.stringify(modelData.tags || [nationality, role]);
       const viewsCount = Number(modelData.viewsCount) || 1000;
+      const isVaulted = Boolean(modelData.isVaulted);
+      const isFavorite = Boolean(modelData.isFavorite);
 
       // 1. Upsert Model into `models` table
       await client.query(
-        `INSERT INTO models (id, name, role, birth_year, nationality, studio_id, bio, avatar_url, banner_url, rating, tags, views_count, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, CURRENT_TIMESTAMP)
+        `INSERT INTO models (id, name, role, birth_year, nationality, studio_id, bio, avatar_url, banner_url, rating, tags, views_count, is_vaulted, is_favorite, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14, CURRENT_TIMESTAMP)
          ON CONFLICT (id) DO UPDATE SET
            name = EXCLUDED.name,
            role = EXCLUDED.role,
@@ -678,8 +690,10 @@ export class ModelRepository {
            rating = EXCLUDED.rating,
            tags = EXCLUDED.tags,
            views_count = EXCLUDED.views_count,
+           is_vaulted = EXCLUDED.is_vaulted,
+           is_favorite = EXCLUDED.is_favorite,
            updated_at = CURRENT_TIMESTAMP;`,
-        [modelId, name, role, birthYear, nationality, studioId, bio, avatarUrl, bannerUrl, rating, tags, viewsCount]
+        [modelId, name, role, birthYear, nationality, studioId, bio, avatarUrl, bannerUrl, rating, tags, viewsCount, isVaulted, isFavorite]
       );
 
       // 2. Replace Photos in `photos` table

@@ -17,7 +17,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   onDelete, 
   showModelAvatar = true 
 }) => {
-  const { blurMode, openVideoPlayer, navigate } = useApp();
+  const { blurMode, openVideoPlayer, navigate, openConfirmDelete } = useApp();
   const [isHovered, setIsHovered] = useState(false);
   const [liked, setLiked] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -128,9 +128,13 @@ export const VideoCard: React.FC<VideoCardProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (window.confirm(`Delete video "${video.title}"?`)) {
-                    onDelete(video);
-                  }
+                  openConfirmDelete({
+                    title: 'Delete Video?',
+                    message: 'This will remove the video from the performer catalog and delete any uploaded file stored in the project folder.',
+                    itemName: video.title,
+                    fileUrl: video.url,
+                    onConfirm: () => onDelete(video),
+                  });
                 }}
                 className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-rose-600 border border-zinc-700/80 hover:border-rose-500 text-zinc-300 hover:text-white transition-all shadow-md cursor-pointer"
                 title="Delete Video"

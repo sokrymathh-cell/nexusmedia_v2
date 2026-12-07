@@ -48,7 +48,10 @@ export async function initDatabase(): Promise<void> {
 
   let client: pg.PoolClient | undefined;
   try {
-    client = await pool.connect();
+    const connectPromise = pool.connect();
+    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('PostgreSQL connection timeout (sandbox network restriction)')), 3000));
+    client = (await Promise.race([connectPromise, timeoutPromise])) as pg.PoolClient;
+    
     console.log('🔗 Connected to PostgreSQL (nexusmedia)... checking & initializing tables...');
 
     // 1. Studios Table
@@ -148,6 +151,45 @@ export async function initDatabase(): Promise<void> {
       );
     `);
 
+    // 6b. Photo Blobs Table (binary image storage in PostgreSQL)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS photo_blobs (
+        id VARCHAR(100) PRIMARY KEY,
+        file_name VARCHAR(255) NOT NULL,
+        mime_type VARCHAR(100) NOT NULL DEFAULT 'image/jpeg',
+        size_bytes INT NOT NULL,
+        data BYTEA NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // 7. Project Upload Files Table (persists /uploads/* files across server/container restarts)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS project_upload_files (
+        relative_path TEXT PRIMARY KEY,
+        mime_type VARCHAR(120) NOT NULL DEFAULT 'application/octet-stream',
+        size_bytes BIGINT NOT NULL DEFAULT 0,
+        data BYTEA NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // 8. Settings Table (stores app_pin, vault_pin, lock_timeout_minutes, etc.)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS settings (
+        key VARCHAR(100) PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await client.query(`INSERT INTO settings (key, value) VALUES ('app_pin', '1234') ON CONFLICT (key) DO NOTHING;`);
+    await client.query(`INSERT INTO settings (key, value) VALUES ('vault_pin', '5678') ON CONFLICT (key) DO NOTHING;`);
+    await client.query(`INSERT INTO settings (key, value) VALUES ('lock_timeout_minutes', '30') ON CONFLICT (key) DO NOTHING;`);
+
+    // Add is_vaulted and is_favorite columns to models if missing
+    await client.query(`ALTER TABLE models ADD COLUMN IF NOT EXISTS is_vaulted BOOLEAN DEFAULT false;`);
+    await client.query(`ALTER TABLE models ADD COLUMN IF NOT EXISTS is_favorite BOOLEAN DEFAULT false;`);
+
     // Create indexes for fast joins
     await client.query(`CREATE INDEX IF NOT EXISTS idx_photos_model_id ON photos(model_id);`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_videos_model_id ON videos(model_id);`);
@@ -155,6 +197,8 @@ export async function initDatabase(): Promise<void> {
     await client.query(`CREATE INDEX IF NOT EXISTS idx_social_links_model_id ON social_links(model_id);`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_models_studio_id ON models(studio_id);`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_video_blobs_created_at ON video_blobs(created_at DESC);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_photo_blobs_created_at ON photo_blobs(created_at DESC);`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_project_upload_files_updated ON project_upload_files(updated_at DESC);`);
 
     console.log('✅ PostgreSQL tables & indexes verified successfully.');
   } catch (err: any) {

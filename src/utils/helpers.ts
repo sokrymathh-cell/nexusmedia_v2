@@ -250,6 +250,7 @@ export const resolveMediaUrl = (url?: string | null): string => {
     cleanUrl.startsWith('data:') ||
     cleanUrl.startsWith('/uploads/') ||
     cleanUrl.startsWith('/api/db-videos') ||
+    cleanUrl.startsWith('/api/db-photos') ||
     cleanUrl.startsWith('/api/video') ||
     cleanUrl.startsWith('/api/media')
   ) {
@@ -272,8 +273,8 @@ export const isLocalPcPath = (url?: string | null): boolean => {
   const clean = cleanPathOrUrl(url);
   if (!clean) return false;
 
-  // PostgreSQL DB video URLs and Web URLs are NOT local PC paths
-  if (clean.startsWith('/api/db-videos')) {
+  // PostgreSQL DB video/photo URLs and Web URLs are NOT local PC paths
+  if (clean.startsWith('/api/db-videos') || clean.startsWith('/api/db-photos')) {
     return false;
   }
   if (clean.startsWith('http://') || clean.startsWith('https://')) {
@@ -454,113 +455,363 @@ export const formatVideoDuration = (seconds?: number | null): string => {
  * Extracts a JPEG cover frame and duration from a video File or streamable URL.
  * Resolves safely with empty strings if the browser cannot decode the video codec.
  */
-export async function captureVideoCoverAndDuration(
-  source: File | string
-): Promise<{ coverDataUrl: string; duration: string }> {
-  if (typeof document === 'undefined') {
-    return { coverDataUrl: '', duration: '' };
+export function extractIframeSrc(input?: string): string {
+  const str = (input || '').trim();
+  const match = str.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+  const extracted = match?.[1] ? match[1].trim() : str;
+  if (extracted.startsWith('//')) {
+    return `https:${extracted}`;
+  }
+  return extracted;
+}
+
+export function deriveTitleFromVideoUrl(rawUrl?: string): string {
+  if (!rawUrl) return '';
+  const cleaned = extractIframeSrc(rawUrl).split(/[?#]/)[0].trim();
+  if (!cleaned) return '';
+
+  // For DB URLs without filename, caller handles /info lookup
+  if (/^\/api\/db-videos\//i.test(cleaned)) return '';
+
+  const normalized = cleaned.replace(/\\/g, '/').replace(/\/+$/, '');
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length === 0) return '';
+
+  let candidate = parts[parts.length - 1];
+  try {
+    candidate = decodeURIComponent(candidate);
+  } catch {}
+
+  const withoutExt = candidate.replace(/\.(mp4|m3u8|m3u|webm|mkv|avi|mov|flv|wmv|ts|html|htm|php)$/i, '').trim();
+  const genericNames = new Set(['index', 'master', 'playlist', 'manifest', 'stream', 'video', 'embed', 'watch', 'play', 'player', 'v']);
+
+  if (!withoutExt || genericNames.has(withoutExt.toLowerCase())) {
+    if (parts.length >= 2) {
+      let parent = parts[parts.length - 2];
+      try {
+        parent = decodeURIComponent(parent);
+      } catch {}
+      if (parent && !genericNames.has(parent.toLowerCase()) && !/^\d+$/.test(parent) && !/\.[a-z]{2,}$/i.test(parent)) {
+        return parent.replace(/[_+]+/g, ' ').replace(/\s+/g, ' ').trim();
+      }
+    }
+    return '';
   }
 
-  let objectUrl: string | null = null;
+  return withoutExt.replace(/[_+]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function extractEmbedCoverUrl(urlOrCode?: string): string | null {
+  if (!urlOrCode) return null;
+  const str = extractIframeSrc(urlOrCode);
+  const ytMatch = str.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/))([\w-]{11})/);
+  if (ytMatch && ytMatch[1]) {
+    return `https://img.youtube.com/vi/${ytMatch[1]}/hqdefault.jpg`;
+  }
+  const vimeoMatch = str.match(/(?:vimeo\.com\/(?:video\/)?)([0-9]+)/);
+  if (vimeoMatch && vimeoMatch[1]) {
+    return `https://vumbnail.com/${vimeoMatch[1]}.jpg`;
+  }
+  const dmMatch = str.match(/dailymotion\.com\/(?:embed\/)?video\/([a-zA-Z0-9]+)/);
+  if (dmMatch && dmMatch[1]) {
+    return `https://www.dailymotion.com/thumbnail/video/${dmMatch[1]}`;
+  }
+  return null;
+}
+
+async function decodeVideoFrameFromSource(
+  src: string,
+  options: { useHls?: boolean; isObjectUrl?: boolean }
+): Promise<{ coverDataUrl: string; duration: string }> {
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
   video.preload = 'auto';
 
-  try {
-    let src = '';
-    if (typeof source === 'string') {
-      src = resolveMediaUrl(source);
-      if (src.startsWith('http://') || src.startsWith('https://')) {
-        video.crossOrigin = 'anonymous';
+  if (!options.isObjectUrl && (src.startsWith('http://') || src.startsWith('https://'))) {
+    video.crossOrigin = 'anonymous';
+  }
+
+  return await new Promise<{ coverDataUrl: string; duration: string }>((resolve) => {
+    let settled = false;
+    let hlsInstance: any = null;
+
+    const finish = (coverDataUrl: string, duration: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      if (hlsInstance) {
+        try { hlsInstance.destroy(); } catch {}
       }
+      video.removeAttribute('src');
+      video.load();
+      resolve({ coverDataUrl, duration });
+    };
+
+    const timeoutId = setTimeout(() => {
+      const dur = formatVideoDuration(video.duration);
+      finish('', dur);
+    }, 9000);
+
+    let capturedDuration = '';
+
+    const drawFrame = () => {
+      try {
+        const w = video.videoWidth;
+        const h = video.videoHeight;
+        if (!w || !h) {
+          finish('', capturedDuration);
+          return;
+        }
+        const maxW = 960;
+        const scale = w > maxW ? maxW / w : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish('', capturedDuration);
+          return;
+        }
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        finish(dataUrl, capturedDuration);
+      } catch {
+        finish('', capturedDuration);
+      }
+    };
+
+    video.onloadedmetadata = () => {
+      capturedDuration = formatVideoDuration(video.duration);
+      const dur = Number.isFinite(video.duration) ? video.duration : 0;
+      const seekTarget = dur > 2 ? Math.min(1.5, dur * 0.15) : Math.min(0.25, dur * 0.5);
+      if (seekTarget > 0.05) {
+        try {
+          video.currentTime = seekTarget;
+        } catch {
+          if (video.readyState >= 2) drawFrame();
+        }
+      } else if (video.readyState >= 2) {
+        drawFrame();
+      }
+    };
+
+    video.onseeked = () => {
+      drawFrame();
+    };
+
+    video.onloadeddata = () => {
+      if (!settled && video.currentTime === 0 && (!Number.isFinite(video.duration) || video.duration <= 0.1)) {
+        drawFrame();
+      }
+    };
+
+    video.onerror = () => {
+      finish('', capturedDuration);
+    };
+
+    if (options.useHls) {
+      import('hls.js').then(({ default: Hls }) => {
+        if (Hls.isSupported()) {
+          const hls = new Hls({ enableWorker: true });
+          hlsInstance = hls;
+          hls.loadSource(src);
+          hls.attachMedia(video);
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            video.play().catch(() => {});
+          });
+          hls.on(Hls.Events.ERROR, (_, data) => {
+            if (data.fatal) finish('', capturedDuration);
+          });
+        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = src;
+          video.play().catch(() => {});
+        } else {
+          video.src = src;
+        }
+      }).catch(() => {
+        video.src = src;
+      });
     } else {
-      objectUrl = URL.createObjectURL(source);
-      src = objectUrl;
+      video.src = src;
+    }
+  });
+}
+
+export async function captureVideoCoverAndDuration(
+  source: File | string,
+  videoType?: string
+): Promise<{ coverDataUrl: string; duration: string; title: string }> {
+  if (typeof document === 'undefined') {
+    return { coverDataUrl: '', duration: '', title: '' };
+  }
+
+  if (typeof source !== 'string') {
+    const objectUrl = URL.createObjectURL(source);
+    try {
+      const res = await decodeVideoFrameFromSource(objectUrl, { isObjectUrl: true });
+      const fileTitle = source.name.replace(/\.[^/.]+$/, '').replace(/[_+]+/g, ' ').trim();
+      return { ...res, title: fileTitle };
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  const raw = extractIframeSrc(source);
+  if (!raw) return { coverDataUrl: '', duration: '', title: '' };
+
+  const normalizedType = (videoType || '').trim().toUpperCase();
+  const isExternalHttp = /^https?:\/\//i.test(raw);
+  const isM3u8 = normalizedType === 'M3U8' || raw.toLowerCase().includes('.m3u8');
+  const fallbackTitle = deriveTitleFromVideoUrl(raw);
+  const fastEmbedThumb = extractEmbedCoverUrl(raw);
+
+  // 1. For IF (Iframe Embed) or known embed providers (YouTube, Vimeo, Dailymotion), query server metadata extractor for cover + title + duration
+  if ((normalizedType === 'IF' || Boolean(fastEmbedThumb)) && isExternalHttp) {
+    try {
+      const res = await fetch(`/api/video/extract-cover?url=${encodeURIComponent(raw)}`);
+      if (res.ok) {
+        const data = await res.json();
+        const extractedTitle = data?.title ? String(data.title).trim() : fallbackTitle;
+        const extractedDur = data?.duration ? String(data.duration).trim() : '';
+
+        if (data?.coverUrl) {
+          return {
+            coverDataUrl: data.coverUrl,
+            duration: extractedDur,
+            title: extractedTitle,
+          };
+        }
+
+        if (data?.directVideoUrl) {
+          const directIsHls = String(data.directVideoUrl).toLowerCase().includes('.m3u8');
+          let directRes = await decodeVideoFrameFromSource(data.directVideoUrl, { useHls: directIsHls });
+          if (!directRes.coverDataUrl) {
+            const proxiedUrl = directIsHls
+              ? `/api/video/hls-proxy?url=${encodeURIComponent(data.directVideoUrl)}`
+              : `/api/video/proxy-stream?url=${encodeURIComponent(data.directVideoUrl)}`;
+            directRes = await decodeVideoFrameFromSource(proxiedUrl, { useHls: directIsHls });
+          }
+          return {
+            coverDataUrl: directRes.coverDataUrl || fastEmbedThumb || '',
+            duration: extractedDur || directRes.duration,
+            title: extractedTitle,
+          };
+        }
+
+        if (extractedTitle || fastEmbedThumb) {
+          return {
+            coverDataUrl: fastEmbedThumb || '',
+            duration: extractedDur,
+            title: extractedTitle,
+          };
+        }
+      }
+    } catch {}
+
+    if (fastEmbedThumb) {
+      return { coverDataUrl: fastEmbedThumb, duration: '', title: fallbackTitle };
+    }
+    return { coverDataUrl: '', duration: '', title: fallbackTitle };
+  }
+
+  // 2. Database videos: check stored info (fileName/duration) + decode /api/db-videos/:id stream or fallback to stored cover
+  const dbId = getDbVideoIdFromUrl(raw);
+  if (dbId || normalizedType === 'DATABASE') {
+    const resolved = resolveMediaUrl(raw);
+    let dbTitle = '';
+    let dbDuration = '';
+    let dbHasCover = false;
+
+    if (dbId) {
+      try {
+        const infoRes = await fetch(`/api/db-videos/${encodeURIComponent(dbId)}/info`);
+        if (infoRes.ok) {
+          const info = await infoRes.json();
+          if (info?.fileName) {
+            dbTitle = String(info.fileName).replace(/\.[^/.]+$/, '').replace(/[_+]+/g, ' ').trim();
+          }
+          if (info?.duration) {
+            dbDuration = String(info.duration);
+          }
+          dbHasCover = Boolean(info?.hasCover);
+        }
+      } catch {}
     }
 
-    if (!src) return { coverDataUrl: '', duration: '' };
-
-    return await new Promise<{ coverDataUrl: string; duration: string }>((resolve) => {
-      let settled = false;
-      const finish = (coverDataUrl: string, duration: string) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeoutId);
-        video.removeAttribute('src');
-        video.load();
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
-        resolve({ coverDataUrl, duration });
+    const decoded = await decodeVideoFrameFromSource(resolved, { useHls: false });
+    if (decoded.coverDataUrl) {
+      return {
+        coverDataUrl: decoded.coverDataUrl,
+        duration: decoded.duration || dbDuration,
+        title: dbTitle || fallbackTitle,
       };
-
-      const timeoutId = setTimeout(() => {
-        const dur = formatVideoDuration(video.duration);
-        finish('', dur);
-      }, 8000);
-
-      let capturedDuration = '';
-
-      const drawFrame = () => {
-        try {
-          const w = video.videoWidth;
-          const h = video.videoHeight;
-          if (!w || !h) {
-            finish('', capturedDuration);
-            return;
-          }
-          const maxW = 960;
-          const scale = w > maxW ? maxW / w : 1;
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(w * scale));
-          canvas.height = Math.max(1, Math.round(h * scale));
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            finish('', capturedDuration);
-            return;
-          }
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-          finish(dataUrl, capturedDuration);
-        } catch {
-          finish('', capturedDuration);
-        }
+    }
+    if (dbId && dbHasCover) {
+      return {
+        coverDataUrl: `/api/db-videos/${dbId}/cover`,
+        duration: decoded.duration || dbDuration,
+        title: dbTitle || fallbackTitle,
       };
-
-      video.onloadedmetadata = () => {
-        capturedDuration = formatVideoDuration(video.duration);
-        const dur = Number.isFinite(video.duration) ? video.duration : 0;
-        const seekTarget = dur > 2 ? Math.min(1.5, dur * 0.15) : Math.min(0.25, dur * 0.5);
-        if (seekTarget > 0.05) {
-          try {
-            video.currentTime = seekTarget;
-          } catch {
-            if (video.readyState >= 2) drawFrame();
-          }
-        } else if (video.readyState >= 2) {
-          drawFrame();
-        }
-      };
-
-      video.onseeked = () => {
-        drawFrame();
-      };
-
-      video.onloadeddata = () => {
-        if (!settled && video.currentTime === 0 && (!Number.isFinite(video.duration) || video.duration <= 0.1)) {
-          drawFrame();
-        }
-      };
-
-      video.onerror = () => {
-        finish('', capturedDuration);
-      };
-
-      video.src = src;
-    });
-  } catch {
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-    return { coverDataUrl: '', duration: '' };
+    }
+    return {
+      coverDataUrl: dbId ? `/api/db-videos/${dbId}/cover` : '',
+      duration: decoded.duration || dbDuration,
+      title: dbTitle || fallbackTitle,
+    };
   }
+
+  // 3. HLS / M3U8 streams: try direct HLS.js first, then fall back to CORS HLS proxy
+  const resolved = resolveMediaUrl(raw);
+  if (isM3u8) {
+    const direct = await decodeVideoFrameFromSource(resolved, { useHls: true });
+    if (direct.coverDataUrl) {
+      return { ...direct, title: fallbackTitle };
+    }
+    if (isExternalHttp) {
+      const proxied = await decodeVideoFrameFromSource(
+        `/api/video/hls-proxy?url=${encodeURIComponent(raw)}`,
+        { useHls: true }
+      );
+      if (proxied.coverDataUrl || proxied.duration) {
+        return { ...proxied, title: fallbackTitle };
+      }
+    }
+    return { ...direct, title: fallbackTitle };
+  }
+
+  // 4. Local PC & MP4 direct links: try direct <video> decode first, then CORS proxy for external links
+  const direct = await decodeVideoFrameFromSource(resolved, { useHls: false });
+  if (direct.coverDataUrl) {
+    return { ...direct, title: fallbackTitle };
+  }
+
+  if (isExternalHttp) {
+    const proxied = await decodeVideoFrameFromSource(
+      `/api/video/proxy-stream?url=${encodeURIComponent(raw)}`,
+      { useHls: false }
+    );
+    if (proxied.coverDataUrl) {
+      return { ...proxied, title: fallbackTitle };
+    }
+
+    // Last resort for HTTP URLs (e.g. if user pasted a webpage URL while type was set to MP4): try extract-cover
+    try {
+      const res = await fetch(`/api/video/extract-cover?url=${encodeURIComponent(raw)}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.coverUrl || data?.title) {
+          return {
+            coverDataUrl: data?.coverUrl || '',
+            duration: direct.duration || proxied.duration || data?.duration || '',
+            title: data?.title ? String(data.title).trim() : fallbackTitle,
+          };
+        }
+      }
+    } catch {}
+  }
+
+  return { ...direct, title: fallbackTitle };
 }
 
 export interface DbVideoUploadResult {
@@ -632,6 +883,310 @@ export async function uploadVideoFileToPostgresDb(file: File): Promise<DbVideoUp
   };
 }
 
+export interface DbPhotoUploadResult {
+  id: string;
+  url: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+/**
+ * Uploads an image file directly as binary to PostgreSQL `photo_blobs` table.
+ */
+export async function uploadImageFileToPostgresDb(file: File): Promise<DbPhotoUploadResult> {
+  const params = new URLSearchParams({
+    fileName: file.name,
+    mimeType: file.type || 'image/jpeg',
+  });
+
+  const uploadRes = await fetch(`/api/db-photos/upload?${params.toString()}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': file.type || 'application/octet-stream',
+    },
+    body: file,
+  });
+
+  const data = await uploadRes.json();
+  if (!uploadRes.ok || !data?.success) {
+    throw new Error(data?.error || `Photo DB upload failed with status ${uploadRes.status}`);
+  }
+
+  return {
+    id: data.id,
+    url: data.url,
+    fileName: data.fileName || file.name,
+    mimeType: data.mimeType || file.type || 'image/jpeg',
+    sizeBytes: data.sizeBytes || file.size,
+  };
+}
+
+export interface ProjectVideoUploadResult {
+  url: string;
+  coverDataUrl: string;
+  duration: string;
+  fileName: string;
+  sizeBytes: number;
+}
+
+/**
+ * Uploads a video file directly as binary to the project /uploads folder via /api/upload/raw and captures a cover frame.
+ */
+export async function uploadVideoFileToProjectFolder(file: File, modelName?: string): Promise<ProjectVideoUploadResult> {
+  const { coverDataUrl, duration } = await captureVideoCoverAndDuration(file);
+
+  const params = new URLSearchParams({ fileName: file.name });
+  if (modelName && modelName.trim()) {
+    params.set('modelName', modelName.trim());
+  }
+
+  const res = await fetch(`/api/upload/raw?${params.toString()}`, {
+    method: 'POST',
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file,
+  });
+
+  const data = await res.json();
+  if (!res.ok || !data.success) {
+    throw new Error(data?.error || 'Failed uploading video file to project folder');
+  }
+
+  let coverUrl = coverDataUrl;
+  if (coverDataUrl && coverDataUrl.startsWith('data:image/')) {
+    try {
+      const baseTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9._-]/g, '_') || 'cover';
+      const coverRes = await fetch('/api/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: `${baseTitle}-cover.jpg`,
+          dataUrl: coverDataUrl,
+          modelName,
+        }),
+      });
+      const coverJson = await coverRes.json();
+      if (coverRes.ok && coverJson?.success && coverJson?.url) {
+        coverUrl = coverJson.url;
+      }
+    } catch {
+      // Keep inline coverDataUrl fallback if cover upload fails
+    }
+  }
+
+  return {
+    url: data.url,
+    coverDataUrl: coverUrl,
+    duration: duration || '15:00',
+    fileName: data.fileName || file.name,
+    sizeBytes: data.sizeBytes || file.size,
+  };
+}
+
+/**
+ * Uploads an image file directly as binary to the project /uploads folder via /api/upload/raw.
+ */
+export async function uploadImageFileToProjectFolder(file: File, modelName?: string): Promise<string> {
+  const params = new URLSearchParams({ fileName: file.name });
+  if (modelName && modelName.trim()) {
+    params.set('modelName', modelName.trim());
+  }
+
+  const res = await fetch(`/api/upload/raw?${params.toString()}`, {
+    method: 'POST',
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file,
+  });
+  const data = await res.json();
+  if (!res.ok || !data.success) {
+    throw new Error(data?.error || 'Failed uploading image file to project folder');
+  }
+  return data.url;
+}
+
+/**
+ * Copies a local disk path (not http/https/data/blob/db/already-/uploads) into the project /uploads folder when accessible on disk.
+ * Used ONLY for videos of type 'Local PC' and for local images.
+ */
+export async function copyLocalFileToProjectFolderIfNeeded(
+  urlOrPath: string,
+  mediaKind: 'image' | 'video',
+  modelName?: string
+): Promise<string> {
+  const clean = cleanPathOrUrl(urlOrPath);
+  if (!clean) return '';
+
+  if (
+    clean.startsWith('http://') ||
+    clean.startsWith('https://') ||
+    clean.startsWith('data:') ||
+    clean.startsWith('blob:') ||
+    clean.startsWith('/api/db-videos') ||
+    clean.startsWith('/uploads/') ||
+    clean.startsWith('uploads/')
+  ) {
+    return clean.startsWith('uploads/') ? `/${clean}` : clean;
+  }
+
+  if (!isLocalPcPath(clean)) {
+    return clean;
+  }
+
+  try {
+    const res = await fetch('/api/uploads/copy-local', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sourcePath: clean,
+        mediaKind,
+        modelName: modelName || '',
+      }),
+    });
+    const data = await res.json();
+    if (res.ok && data?.success && data?.url) {
+      return data.url;
+    }
+  } catch {
+    // Graceful fallback if local copy endpoint is unreachable
+  }
+
+  return clean;
+}
+
+export interface ProjectRootEntry {
+  name: string;
+  type: 'dir' | 'file';
+}
+
+export interface ProjectUploadFile {
+  name: string;
+  relativePath: string;
+  url: string;
+  folder: string;
+  modelFolder: string;
+  mediaType: 'image' | 'video' | 'other';
+  sizeBytes: number;
+  sizeFormatted: string;
+  mimeType: string;
+  modifiedAt: string;
+}
+
+export async function fetchProjectUploads(): Promise<{
+  projectRoot?: string;
+  uploadsRoot?: string;
+  rootEntries?: ProjectRootEntry[];
+  folders: string[];
+  files: ProjectUploadFile[];
+}> {
+  const res = await fetch('/api/uploads');
+  const data = await res.json();
+  if (!res.ok || !data.success) {
+    throw new Error(data?.error || 'Failed to fetch project uploads');
+  }
+  return {
+    projectRoot: data.projectRoot,
+    uploadsRoot: data.uploadsRoot,
+    rootEntries: data.rootEntries || [],
+    folders: data.folders || [],
+    files: data.files || [],
+  };
+}
+
+/**
+ * Extracts normalized '/uploads/...' relative path if url/path points inside project /uploads folder.
+ */
+export function extractProjectUploadRelativePath(urlOrPath?: string | null): string | null {
+  if (!urlOrPath) return null;
+  let clean = cleanPathOrUrl(urlOrPath);
+  if (!clean) return null;
+
+  if (clean.startsWith('/api/video') || clean.startsWith('/api/media') || clean.startsWith('http://') || clean.startsWith('https://')) {
+    try {
+      const parsed = new URL(clean, 'http://localhost');
+      if (parsed.pathname === '/api/video' || parsed.pathname === '/api/media') {
+        clean = cleanPathOrUrl(
+          parsed.searchParams.get('path') ||
+            parsed.searchParams.get('videoPath') ||
+            parsed.searchParams.get('file') ||
+            parsed.searchParams.get('url') ||
+            ''
+        );
+      } else if (parsed.pathname.startsWith('/uploads/')) {
+        clean = parsed.pathname;
+      } else {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    clean = decodeURIComponent(clean);
+  } catch {
+    // Keep as-is
+  }
+
+  const normalized = clean.replace(/\\/g, '/').split('?')[0].split('#')[0];
+  if (normalized.startsWith('/uploads/')) {
+    return normalized;
+  }
+  if (normalized.startsWith('uploads/')) {
+    return `/${normalized}`;
+  }
+  const idx = normalized.indexOf('/uploads/');
+  if (idx !== -1) {
+    return normalized.slice(idx);
+  }
+  return null;
+}
+
+/**
+ * Deletes a file inside the project /uploads folder via DELETE /api/uploads.
+ */
+export async function deleteProjectUploadFile(
+  urlOrPath: string
+): Promise<{ success: boolean; deleted?: boolean; error?: string }> {
+  const relPath = extractProjectUploadRelativePath(urlOrPath);
+  if (!relPath) {
+    return { success: true, deleted: false };
+  }
+
+  try {
+    const res = await fetch(`/api/uploads?url=${encodeURIComponent(relPath)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: relPath }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.success) {
+      return { success: false, error: data?.error || `HTTP ${res.status}` };
+    }
+    return { success: true, deleted: Boolean(data.deleted) };
+  } catch (err: any) {
+    console.warn('Failed deleting project upload file:', err);
+    return { success: false, error: err?.message || 'Failed deleting project upload file' };
+  }
+}
+
+/**
+ * Deletes a PostgreSQL video blob record if url points to /api/db-videos/:id.
+ */
+export async function deleteDbVideoBlob(videoUrl?: string | null): Promise<boolean> {
+  const dbId = getDbVideoIdFromUrl(videoUrl);
+  if (!dbId) return false;
+  try {
+    const res = await fetch(`/api/db-videos/${encodeURIComponent(dbId)}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json();
+    return Boolean(res.ok && data?.success);
+  } catch (err) {
+    console.warn('Failed deleting DB video blob:', err);
+    return false;
+  }
+}
+
 /**
  * Saves an extracted cover frame back to PostgreSQL if the video URL is a DB video,
  * otherwise returns the JPEG data URL directly.
@@ -656,6 +1211,30 @@ export async function persistCoverForVideoSource(
       // Fallback to inline dataUrl if cover endpoint fails
     }
   }
+
+  if (!dbId && coverDataUrl && coverDataUrl.startsWith('data:image/')) {
+    try {
+      const rel = extractProjectUploadRelativePath(videoUrl) || '';
+      const modelMatch = rel.match(/^\/uploads\/models\/([^/]+)\//);
+      const modelName = modelMatch ? modelMatch[1] : undefined;
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: `video-cover-${Date.now()}.jpg`,
+          dataUrl: coverDataUrl,
+          modelName,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.success && data?.url) {
+        return data.url;
+      }
+    } catch {
+      // Keep inline coverDataUrl fallback if upload fails
+    }
+  }
+
   return coverDataUrl;
 }
 

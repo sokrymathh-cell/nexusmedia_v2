@@ -18,3 +18,19 @@ View your app in AI Studio: https://ai.studio/apps/7ae9c437-dfef-4346-bf67-11b4c
 2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
 3. Run the app:
    `npm run dev`
+
+
+------------------------------------------------------------------------------------------
+
+
+PG_HOST=localhost
+PG_PORT=5432
+PG_DATABASE=your_existing_database_name
+PG_USER=postgres
+PG_PASSWORD=your_password
+
+To use them after cloning:
+1, Run npm install in the project folder.
+2,Install PM2 globally once (npm install -g pm2), 
+3,since npm run deploy, npm run stop:bg, and npm run logs rely on pm2.
+Configure your .env with your PostgreSQL settings (DATABASE_URL or PG_HOST, PG_PORT, PG_DATABASE, PG_USER, PG_PASSWORD).

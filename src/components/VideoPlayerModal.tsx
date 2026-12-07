@@ -207,10 +207,10 @@ export const VideoPlayerModal: React.FC = () => {
         const data = await res.json();
         setLocalFileMeta(data);
         if (!data.exists) {
-          setStreamError(`Local video file not found on disk at: "${filePath}". Please verify that your drive is connected.`);
+          setStreamError(`Local video file not found on disk at: "${filePath}". Please verify that the file exists in project /uploads or your local drive.`);
         } else {
           setStreamError(null);
-          if (data.path && data.path !== filePath) {
+          if (data.path && data.path !== filePath && !filePath.startsWith('/uploads/')) {
             setCustomVideoUrl(data.path);
           }
         }
@@ -625,7 +625,7 @@ export const VideoPlayerModal: React.FC = () => {
     });
 
     if (videoRef.current) {
-      loadedSrcRef.current = objectUrl;
+      loadedSrcRef.current = `Local PC:${objectUrl}`;
       videoRef.current.src = objectUrl;
       videoRef.current.load();
       videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
@@ -633,6 +633,12 @@ export const VideoPlayerModal: React.FC = () => {
   };
 
   const handleBrowsePCViaNative = async () => {
+    const isWindowsClient = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
+    if (!isWindowsClient) {
+      fileInputRef.current?.click();
+      return;
+    }
+
     try {
       const res = await pickLocalFileViaNativeDialog({
         type: 'video',
@@ -656,7 +662,7 @@ export const VideoPlayerModal: React.FC = () => {
           const isTs = cleanPath.match(/\.(ts|m2ts)$/i) !== null;
           if (!isTs) {
             const resolvedSrc = resolveMediaUrl(cleanPath);
-            loadedSrcRef.current = resolvedSrc;
+            loadedSrcRef.current = `Local PC:${resolvedSrc}`;
             videoRef.current.src = resolvedSrc;
             videoRef.current.load();
             videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
@@ -678,7 +684,7 @@ export const VideoPlayerModal: React.FC = () => {
       if (file.type.startsWith('video/') || file.name.match(/\.(mp4|mkv|webm|mov|avi|ts|m4v|flv|wmv)$/i)) {
         handleLocalFileSelect(file);
       } else {
-        alert('Please drop a valid video file (.mp4, .mkv, .webm, .mov, .avi, .ts, etc.)');
+        setStreamError('Please drop a valid video file (.mp4, .mkv, .webm, .mov, .avi, .ts, etc.).');
       }
     }
   };
@@ -893,7 +899,7 @@ export const VideoPlayerModal: React.FC = () => {
                     setActivePlaybackType(detected);
                     if (videoRef.current) {
                       const resolved = resolveMediaUrl(customVideoUrl);
-                      loadedSrcRef.current = resolved;
+                      loadedSrcRef.current = `${detected}:${resolved}`;
                       videoRef.current.src = resolved;
                       videoRef.current.load();
                       videoRef.current.play().catch(() => {});
@@ -1063,8 +1069,31 @@ export const VideoPlayerModal: React.FC = () => {
                   <p className="text-sm font-semibold text-rose-300 max-w-md">{streamError}</p>
                   
                   <div className="flex flex-wrap gap-2 justify-center pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStreamError(null);
+                        loadedSrcRef.current = '';
+                        const current = customVideoUrl || activeVideo.url || '';
+                        if (activePlaybackType === 'Local PC') {
+                          verifyLocalFile(current);
+                        }
+                        if (videoRef.current && current) {
+                          const resolved = resolveMediaUrl(current);
+                          loadedSrcRef.current = `${activePlaybackType}:${resolved}`;
+                          videoRef.current.src = resolved;
+                          videoRef.current.load();
+                          videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md cursor-pointer"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      <span>Retry Stream</span>
+                    </button>
                     {isLocalPc && (
                       <button
+                        type="button"
                         onClick={handleBrowsePCViaNative}
                         className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md cursor-pointer"
                       >
@@ -1073,12 +1102,14 @@ export const VideoPlayerModal: React.FC = () => {
                       </button>
                     )}
                     <button
+                      type="button"
                       onClick={() => setShowSourceEditor(true)}
                       className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold cursor-pointer"
                     >
                       Edit Video Path / URL
                     </button>
                     <button
+                      type="button"
                       onClick={() => {
                         setActivePlaybackType('MP4');
                         setCustomVideoUrl('https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4');

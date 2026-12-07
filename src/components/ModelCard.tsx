@@ -1,5 +1,5 @@
 import React from 'react';
-import { Calendar, Film, Image as ImageIcon, Edit3 } from 'lucide-react';
+import { Calendar, Film, Image as ImageIcon, Edit3, Shield, Star } from 'lucide-react';
 import { Model } from '../types';
 import { useApp } from '../context/AppContext';
 import { calculateAge, resolveMediaUrl } from '../utils/helpers';
@@ -10,26 +10,80 @@ interface ModelCardProps {
 }
 
 export const ModelCard: React.FC<ModelCardProps> = ({ model }) => {
-  const { navigate, openEditModel, blurMode } = useApp();
+  const { navigate, openEditModel, blurMode, toggleModelVault, toggleModelFavorite, vaultUnlocked, openVaultModal } = useApp();
   const age = calculateAge(model.birthYear);
 
   return (
     <div
       onClick={() => navigate('model-detail', model.id)}
-      className="group relative flex flex-col items-center text-center min-w-0 w-full p-3.5 sm:p-4 md:p-5 rounded-3xl bg-zinc-900/50 hover:bg-zinc-900/95 border border-zinc-800/80 hover:border-emerald-500/50 backdrop-blur-md transition-all duration-300 cursor-pointer hover:shadow-2xl hover:shadow-emerald-500/15 hover:-translate-y-1.5"
+      className={`group relative flex flex-col items-center text-center min-w-0 w-full p-3.5 sm:p-4 md:p-5 rounded-3xl bg-zinc-900/50 hover:bg-zinc-900/95 border backdrop-blur-md transition-all duration-300 cursor-pointer hover:shadow-2xl hover:-translate-y-1.5 ${
+        model.isVaulted
+          ? 'border-emerald-500/50 hover:border-emerald-400 hover:shadow-emerald-500/20'
+          : 'border-zinc-800/80 hover:border-emerald-500/50 hover:shadow-emerald-500/15'
+      }`}
     >
-      {/* Quick Edit Overlay Button on Hover */}
+      {/* Vault Toggle Button (Top Left) */}
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
-          openEditModel(model);
+          if (!vaultUnlocked) {
+            openVaultModal();
+          } else {
+            toggleModelVault(model.id);
+          }
         }}
-        className="absolute top-2.5 right-2.5 sm:top-3 sm:right-3 p-1.5 sm:p-2 rounded-xl bg-zinc-950/90 hover:bg-emerald-500 border border-zinc-700/80 hover:border-emerald-400 text-zinc-400 hover:text-zinc-950 transition-all opacity-80 sm:opacity-0 sm:group-hover:opacity-100 z-10 shadow-lg cursor-pointer"
-        title={`Edit ${model.name}`}
+        className={`absolute top-2.5 left-2.5 sm:top-3 sm:left-3 p-1.5 sm:p-2 rounded-xl border transition-all z-10 shadow-lg cursor-pointer flex items-center gap-1 ${
+          model.isVaulted
+            ? 'bg-emerald-950/90 hover:bg-emerald-900 border-emerald-500/60 text-emerald-400'
+            : 'bg-zinc-950/90 hover:bg-zinc-800 border-zinc-700/80 text-zinc-400 hover:text-white opacity-80 sm:opacity-0 sm:group-hover:opacity-100'
+        }`}
+        title={
+          !vaultUnlocked
+            ? 'Vault is locked. Click to unlock vault with PIN.'
+            : model.isVaulted
+            ? 'In Vault: Click to remove from Vault'
+            : 'Click to add model to Vault'
+        }
       >
-        <Edit3 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+        <Shield className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${model.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : ''}`} />
+        {model.isVaulted && (
+          <span className="text-[10px] font-bold text-emerald-400 pr-0.5 hidden sm:inline">
+            Vault
+          </span>
+        )}
       </button>
+
+      {/* Quick Favorite & Edit Overlay Buttons (Top Right) */}
+      <div className="absolute top-2.5 right-2.5 sm:top-3 sm:right-3 flex items-center gap-1.5 z-10">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleModelFavorite(model.id);
+          }}
+          className={`p-1.5 sm:p-2 rounded-xl border transition-all shadow-lg cursor-pointer ${
+            model.isFavorite
+              ? 'bg-amber-950/90 hover:bg-amber-900 border-amber-500/60 text-amber-400'
+              : 'bg-zinc-950/90 hover:bg-amber-500 border-zinc-700/80 hover:border-amber-400 text-zinc-400 hover:text-zinc-950 opacity-80 sm:opacity-0 sm:group-hover:opacity-100'
+          }`}
+          title={model.isFavorite ? `Remove ${model.name} from Favorites` : `Add ${model.name} to Favorites`}
+        >
+          <Star className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${model.isFavorite ? 'fill-amber-400 text-amber-400' : ''}`} />
+        </button>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            openEditModel(model);
+          }}
+          className="p-1.5 sm:p-2 rounded-xl bg-zinc-950/90 hover:bg-emerald-500 border border-zinc-700/80 hover:border-emerald-400 text-zinc-400 hover:text-zinc-950 transition-all opacity-80 sm:opacity-0 sm:group-hover:opacity-100 shadow-lg cursor-pointer"
+          title={`Edit ${model.name}`}
+        >
+          <Edit3 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+        </button>
+      </div>
 
       {/* Responsive Glowing Circular Profile Avatar */}
       <div className="relative mb-3 sm:mb-3.5 flex justify-center items-center w-full">

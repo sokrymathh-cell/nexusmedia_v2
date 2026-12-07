@@ -36,6 +36,98 @@ const uploadsDir = path.resolve(process.cwd(), 'uploads');
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
+for (const sub of ['images', 'videos']) {
+  const subDir = path.join(uploadsDir, sub);
+  if (!fs.existsSync(subDir)) {
+    fs.mkdirSync(subDir, { recursive: true });
+  }
+}
+
+async function persistProjectUploadToDb(relativeWebPath: string, mimeType: string, buffer: Buffer): Promise<void> {
+  if (isUsingMockDb() || !relativeWebPath || !buffer?.length) return;
+  const cleanRel = relativeWebPath.replace(/^\/+uploads\//, '').replace(/^\/+/, '');
+  try {
+    await pool.query(
+      `INSERT INTO project_upload_files (relative_path, mime_type, size_bytes, data, updated_at)
+       VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
+       ON CONFLICT (relative_path) DO UPDATE
+       SET mime_type = EXCLUDED.mime_type, size_bytes = EXCLUDED.size_bytes, data = EXCLUDED.data, updated_at = CURRENT_TIMESTAMP`,
+      [cleanRel, mimeType || 'application/octet-stream', buffer.length, buffer]
+    );
+  } catch (err: any) {
+    console.warn('Failed persisting upload backup to PostgreSQL:', err?.message);
+  }
+}
+
+async function removeProjectUploadFromDb(relativeWebPath: string): Promise<void> {
+  if (isUsingMockDb() || !relativeWebPath) return;
+  const cleanRel = relativeWebPath.replace(/^\/+uploads\//, '').replace(/^\/+/, '');
+  try {
+    await pool.query('DELETE FROM project_upload_files WHERE relative_path = $1', [cleanRel]);
+  } catch (err: any) {
+    console.warn('Failed removing upload backup from PostgreSQL:', err?.message);
+  }
+}
+
+async function restoreSingleProjectUploadFromDb(relativeWebPath: string): Promise<boolean> {
+  if (isUsingMockDb() || !relativeWebPath) return false;
+  const cleanRel = relativeWebPath.replace(/^\/+uploads\//, '').replace(/^\/+/, '');
+  const destPath = path.resolve(uploadsDir, cleanRel);
+  if (!destPath.startsWith(uploadsDir + path.sep)) return false;
+  if (fs.existsSync(destPath)) return true;
+  try {
+    const res = await pool.query('SELECT data FROM project_upload_files WHERE relative_path = $1', [cleanRel]);
+    if (res.rows.length > 0 && res.rows[0].data) {
+      const dir = path.dirname(destPath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(destPath, res.rows[0].data);
+      return true;
+    }
+  } catch {
+    // Ignore DB restore failure
+  }
+  return false;
+}
+
+async function restoreProjectUploadsFromDb(): Promise<void> {
+  if (isUsingMockDb()) return;
+  try {
+    const res = await pool.query('SELECT relative_path, data FROM project_upload_files');
+    let restored = 0;
+    for (const row of res.rows) {
+      const cleanRel = String(row.relative_path || '').replace(/^\/+/, '');
+      if (!cleanRel || !row.data) continue;
+      const destPath = path.resolve(uploadsDir, cleanRel);
+      if (!destPath.startsWith(uploadsDir + path.sep)) continue;
+      if (!fs.existsSync(destPath)) {
+        const dir = path.dirname(destPath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(destPath, row.data);
+        restored++;
+      }
+    }
+    if (restored > 0) {
+      console.log(`📂 Restored ${restored} uploaded media file(s) to /uploads from PostgreSQL.`);
+    }
+  } catch (err: any) {
+    console.warn('Failed restoring /uploads from PostgreSQL:', err?.message);
+  }
+}
+
+app.use('/uploads', async (req, _res, next) => {
+  try {
+    const reqRel = decodeURIComponent(req.path || '').replace(/^\/+/, '');
+    if (reqRel) {
+      const destPath = path.resolve(uploadsDir, reqRel);
+      if (destPath.startsWith(uploadsDir + path.sep) && !fs.existsSync(destPath)) {
+        await restoreSingleProjectUploadFromDb(reqRel);
+      }
+    }
+  } catch {
+    // Continue to static handler
+  }
+  next();
+});
 app.use('/uploads', express.static(uploadsDir));
 
 // Helper: Determine MIME type based on file extension
@@ -113,10 +205,25 @@ function findFuzzyMatch(filePath: string): string | null {
   return null;
 }
 
-// Helper: Resolve and clean local PC file path (supports E:\..., C:\..., D:\..., file://, uploads/...)
+// Helper: Resolve and clean local PC file path (supports E:\..., C:\..., D:\..., file://, /uploads/...)
 function resolveLocalPath(inputPath: string): string | null {
   if (!inputPath) return null;
   let cleaned = inputPath.trim().replace(/^["']+|["']+$/g, '').trim();
+
+  // Extract inner path if wrapped in /api/video?path=... or /api/media?path=...
+  if (cleaned.startsWith('/api/video') || cleaned.startsWith('/api/media')) {
+    try {
+      const parsed = new URL(cleaned, 'http://localhost');
+      const inner =
+        parsed.searchParams.get('path') ||
+        parsed.searchParams.get('videoPath') ||
+        parsed.searchParams.get('file') ||
+        parsed.searchParams.get('url');
+      if (inner) cleaned = inner.trim();
+    } catch {
+      // Keep as is
+    }
+  }
   
   if (cleaned.startsWith('file:///')) {
     cleaned = cleaned.slice(8);
@@ -132,6 +239,29 @@ function resolveLocalPath(inputPath: string): string | null {
 
   // Strip quotes again in case they were URL-encoded
   cleaned = cleaned.replace(/^["']+|["']+$/g, '').trim();
+
+  // Check project /uploads/... web paths first (including nested /uploads/models/{name}/videos/...)
+  const unixSlashes = cleaned.replace(/\\/g, '/').split('?')[0].split('#')[0];
+  if (unixSlashes.startsWith('/uploads/') || unixSlashes.startsWith('uploads/')) {
+    const relUpload = unixSlashes.startsWith('/uploads/')
+      ? unixSlashes.slice('/uploads/'.length)
+      : unixSlashes.slice('uploads/'.length);
+    const candidateUpload = path.resolve(uploadsDir, relUpload);
+    if (
+      candidateUpload.startsWith(uploadsDir + path.sep) &&
+      fs.existsSync(candidateUpload)
+    ) {
+      return candidateUpload;
+    }
+    const fuzzyUpload = findFuzzyMatch(candidateUpload);
+    if (
+      fuzzyUpload &&
+      fuzzyUpload.startsWith(uploadsDir + path.sep) &&
+      fs.existsSync(fuzzyUpload)
+    ) {
+      return fuzzyUpload;
+    }
+  }
 
   // Fix missing colon for Windows drive letters like "C\something" or "E\something"
   if (/^[a-zA-Z][\\/][^:]/.test(cleaned)) {
@@ -167,8 +297,9 @@ function resolveLocalPath(inputPath: string): string | null {
     return fuzzyResolved;
   }
 
-  // 4. Check if it's inside uploads directory or workspace root
-  const cwdResolved = path.resolve(process.cwd(), cleaned);
+  // 4. Check if it's inside workspace root or uploads directory
+  const cwdRelative = cleaned.replace(/^[/\\]+/, '');
+  const cwdResolved = path.resolve(process.cwd(), cwdRelative);
   if (fs.existsSync(cwdResolved)) {
     return cwdResolved;
   }
@@ -430,6 +561,10 @@ app.all(['/api/video/pick-file', '/api/media/pick-file'], async (req, res) => {
     const title = (req.body?.title || req.query.title || 'Select Video File from Local PC') as string;
     const type = (req.body?.type || req.query.type || 'video') as 'video' | 'image' | 'all';
 
+    if (process.platform !== 'win32') {
+      return res.json({ success: false, unsupported: true, cancelled: false });
+    }
+
     const selectedPath = await pickFileNativeWindows({ initialDir, title, type });
     if (!selectedPath) {
       return res.json({ success: false, cancelled: true });
@@ -503,10 +638,10 @@ app.get('/api/video/locate', (req, res) => {
   }
 });
 
-// File Upload API for local video/image storage
-app.post('/api/upload', (req, res) => {
+// File Upload API for local video/image storage (Base64 JSON)
+app.post('/api/upload', async (req, res) => {
   try {
-    const { fileName, dataUrl, base64 } = req.body;
+    const { fileName, dataUrl, base64, modelName } = req.body;
     if (!fileName || (!dataUrl && !base64)) {
       return res.status(400).json({ success: false, error: 'fileName and file data are required' });
     }
@@ -515,25 +650,423 @@ app.post('/api/upload', (req, res) => {
     const buffer = Buffer.from(rawData, 'base64');
     const cleanBase = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
     const safeName = `${Date.now()}-${cleanBase}`;
-    const filePath = path.join(uploadsDir, safeName);
-    
+    const isVideo = getMimeType(safeName).startsWith('video/');
+    const subFolder = isVideo ? 'videos' : 'images';
+
+    let targetDir = path.resolve(uploadsDir, subFolder);
+    if (modelName && typeof modelName === 'string' && modelName.trim()) {
+      const cleanModel = modelName.trim().replace(/[^a-zA-Z0-9._-]/g, '_').toLowerCase();
+      targetDir = path.resolve(uploadsDir, 'models', cleanModel, subFolder);
+    }
+
+    if (!fs.existsSync(targetDir)) {
+      fs.mkdirSync(targetDir, { recursive: true });
+    }
+
+    const filePath = path.join(targetDir, safeName);
     fs.writeFileSync(filePath, buffer);
 
-    const isVideo = getMimeType(safeName).startsWith('video/');
+    const relativeWebPath = path.relative(uploadsDir, filePath).replace(/\\/g, '/');
+    const mimeType = getMimeType(safeName);
+    await persistProjectUploadToDb(relativeWebPath, mimeType, buffer);
 
     return res.json({
       success: true,
-      url: isVideo ? `/api/video?path=${encodeURIComponent(filePath)}` : `/uploads/${safeName}`,
+      url: `/uploads/${relativeWebPath}`,
+      streamUrl: isVideo ? `/api/video?path=${encodeURIComponent(filePath)}` : `/uploads/${relativeWebPath}`,
+      relativePath: `/uploads/${relativeWebPath}`,
       filePath: filePath,
       fileName: safeName,
       sizeBytes: buffer.length,
-      mimeType: getMimeType(safeName),
+      mimeType,
     });
   } catch (err: any) {
     console.error('File upload error:', err);
     return res.status(500).json({ success: false, error: err?.message || 'Failed to upload file' });
   }
 });
+
+// Raw binary upload API for large images/videos (up to 500MB) saved directly to project /uploads
+app.post(
+  '/api/upload/raw',
+  express.raw({ type: '*/*', limit: '500mb' }),
+  async (req, res) => {
+    try {
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!buffer.length) {
+        return res.status(400).json({ success: false, error: 'Empty file payload' });
+      }
+
+      const rawName = String(req.query.fileName || 'upload.bin').trim();
+      const modelName = req.query.modelName ? String(req.query.modelName) : '';
+      const cleanBase = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_') || 'upload.bin';
+      const safeName = `${Date.now()}-${cleanBase}`;
+      const isVideo = getMimeType(safeName).startsWith('video/');
+      const subFolder = isVideo ? 'videos' : 'images';
+
+      let targetDir = path.resolve(uploadsDir, subFolder);
+      if (modelName && modelName.trim()) {
+        const cleanModel = modelName.trim().replace(/[^a-zA-Z0-9._-]/g, '_').toLowerCase();
+        targetDir = path.resolve(uploadsDir, 'models', cleanModel, subFolder);
+      }
+
+      if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+      }
+
+      const filePath = path.join(targetDir, safeName);
+      fs.writeFileSync(filePath, buffer);
+
+      const relativeWebPath = path.relative(uploadsDir, filePath).replace(/\\/g, '/');
+      const mimeType = getMimeType(safeName);
+      await persistProjectUploadToDb(relativeWebPath, mimeType, buffer);
+
+      return res.json({
+        success: true,
+        url: `/uploads/${relativeWebPath}`,
+        streamUrl: isVideo ? `/api/video?path=${encodeURIComponent(filePath)}` : `/uploads/${relativeWebPath}`,
+        relativePath: `/uploads/${relativeWebPath}`,
+        filePath,
+        fileName: safeName,
+        sizeBytes: buffer.length,
+        mimeType,
+      });
+    } catch (err: any) {
+      console.error('Raw file upload error:', err);
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to upload file' });
+    }
+  }
+);
+
+// Copy an existing local disk file into the project /uploads folder (used for Local PC videos & local images)
+app.post('/api/uploads/copy-local', async (req, res) => {
+  try {
+    const rawSource = String(req.body?.sourcePath || '').trim();
+    const modelName = typeof req.body?.modelName === 'string' ? req.body.modelName.trim() : '';
+    const mediaKind = req.body?.mediaKind === 'video' ? 'video' : 'image';
+
+    if (!rawSource) {
+      return res.status(400).json({ success: false, error: 'sourcePath is required' });
+    }
+
+    const unix = rawSource.replace(/\\/g, '/').split('?')[0].split('#')[0];
+    if (unix.startsWith('/uploads/') || unix.startsWith('uploads/')) {
+      return res.json({
+        success: true,
+        copied: false,
+        url: unix.startsWith('/') ? unix : `/${unix}`,
+      });
+    }
+
+    const resolvedSource = resolveLocalPath(rawSource);
+    if (!resolvedSource || !fs.existsSync(resolvedSource)) {
+      return res.json({
+        success: true,
+        copied: false,
+        url: rawSource,
+      });
+    }
+
+    const stat = fs.statSync(resolvedSource);
+    if (!stat.isFile()) {
+      return res.json({
+        success: true,
+        copied: false,
+        url: rawSource,
+      });
+    }
+
+    // If already inside uploadsDir, return its /uploads/... URL directly
+    if (resolvedSource.startsWith(uploadsDir + path.sep)) {
+      const rel = path.relative(uploadsDir, resolvedSource).replace(/\\/g, '/');
+      return res.json({
+        success: true,
+        copied: false,
+        url: `/uploads/${rel}`,
+      });
+    }
+
+    const baseName = path.basename(resolvedSource).replace(/[^a-zA-Z0-9._-]/g, '_') || `${mediaKind}.bin`;
+    const safeName = `${Date.now()}-${baseName}`;
+    const detectedMime = getMimeType(safeName);
+    const subFolder = mediaKind === 'video' || detectedMime.startsWith('video/') ? 'videos' : 'images';
+
+    let targetDir = path.resolve(uploadsDir, subFolder);
+    if (modelName) {
+      const cleanModel = modelName.replace(/[^a-zA-Z0-9._-]/g, '_').toLowerCase();
+      targetDir = path.resolve(uploadsDir, 'models', cleanModel, subFolder);
+    }
+
+    if (!fs.existsSync(targetDir)) {
+      fs.mkdirSync(targetDir, { recursive: true });
+    }
+
+    const destPath = path.join(targetDir, safeName);
+    fs.copyFileSync(resolvedSource, destPath);
+    const relativeWebPath = path.relative(uploadsDir, destPath).replace(/\\/g, '/');
+    try {
+      await persistProjectUploadToDb(relativeWebPath, detectedMime, fs.readFileSync(destPath));
+    } catch {
+      // Non-fatal if DB backup write fails
+    }
+
+    return res.json({
+      success: true,
+      copied: true,
+      url: `/uploads/${relativeWebPath}`,
+      relativePath: `/uploads/${relativeWebPath}`,
+      fileName: safeName,
+      sizeBytes: stat.size,
+    });
+  } catch (err: any) {
+    console.error('Copy local file error:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Failed copying local file' });
+  }
+});
+
+// List all files & folders in the project /uploads directory + project root overview
+app.get('/api/uploads', (req, res) => {
+  try {
+    const folders: string[] = [];
+    const files: Array<{
+      name: string;
+      relativePath: string;
+      url: string;
+      folder: string;
+      modelFolder: string;
+      mediaType: 'image' | 'video' | 'other';
+      sizeBytes: number;
+      sizeFormatted: string;
+      mimeType: string;
+      modifiedAt: string;
+    }> = [];
+
+    const ignoredNames = new Set(['readme.md', '.gitkeep', '.ds_store', 'thumbs.db']);
+    const isMediaExt = (name: string) => {
+      const ext = path.extname(name).toLowerCase();
+      return [
+        '.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg', '.bmp', '.avif',
+        '.mp4', '.m4v', '.webm', '.ogg', '.ogv', '.mov', '.mkv', '.avi', '.ts', '.m2ts', '.flv', '.wmv', '.3gp', '.m3u8'
+      ].includes(ext);
+    };
+
+    const walkMediaDir = (baseDir: string, webPrefix: string, folderPrefix: string) => {
+      const walk = (dir: string) => {
+        if (!fs.existsSync(dir)) return;
+        const entries = fs.readdirSync(dir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (ignoredNames.has(entry.name.toLowerCase())) continue;
+          const fullPath = path.join(dir, entry.name);
+          const rel = path.relative(baseDir, fullPath).replace(/\\/g, '/');
+          if (entry.isDirectory()) {
+            folders.push(`${folderPrefix}/${rel}`);
+            walk(fullPath);
+          } else if (entry.isFile() && isMediaExt(entry.name)) {
+            const stat = fs.statSync(fullPath);
+            const mimeType = getMimeType(entry.name);
+            const mediaType: 'image' | 'video' | 'other' = mimeType.startsWith('image/')
+              ? 'image'
+              : mimeType.startsWith('video/') || mimeType.includes('mpegurl')
+              ? 'video'
+              : 'other';
+            const parts = rel.split('/');
+            const modelFolder = folderPrefix === '/uploads' && parts[0] === 'models' && parts[1] ? parts[1] : '';
+            const folderRel = path.dirname(rel).replace(/\\/g, '/');
+            const sizeInMB = stat.size / (1024 * 1024);
+            const sizeFormatted =
+              sizeInMB >= 1 ? `${sizeInMB.toFixed(2)} MB` : `${Math.max(1, Math.round(stat.size / 1024))} KB`;
+
+            files.push({
+              name: entry.name,
+              relativePath: `${folderPrefix}/${rel}`,
+              url: webPrefix ? `${webPrefix}/${rel}` : `/${rel}`,
+              folder: folderRel === '.' ? folderPrefix : `${folderPrefix}/${folderRel}`,
+              modelFolder,
+              mediaType,
+              sizeBytes: stat.size,
+              sizeFormatted,
+              mimeType,
+              modifiedAt: stat.mtime.toISOString(),
+            });
+          }
+        }
+      };
+      walk(baseDir);
+    };
+
+    walkMediaDir(uploadsDir, '/uploads', '/uploads');
+    const publicDir = path.resolve(process.cwd(), 'public');
+    if (fs.existsSync(publicDir)) {
+      walkMediaDir(publicDir, '', '/public');
+    }
+
+    files.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
+
+    let rootEntries: Array<{ name: string; type: 'dir' | 'file' }> = [];
+    try {
+      rootEntries = fs
+        .readdirSync(process.cwd(), { withFileTypes: true })
+        .filter((e) => !['node_modules', '.git', 'dist', '.next'].includes(e.name) && !e.name.startsWith('.'))
+        .map((e) => ({
+          name: e.name,
+          type: e.isDirectory() ? ('dir' as const) : ('file' as const),
+        }))
+        .sort((a, b) => {
+          if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+          return a.name.localeCompare(b.name);
+        });
+    } catch {
+      rootEntries = [];
+    }
+
+    const folderList = ['/uploads', ...folders.filter((f) => f !== '/uploads')];
+    if (fs.existsSync(publicDir) && !folderList.includes('/public')) {
+      folderList.push('/public');
+    }
+
+    return res.json({
+      success: true,
+      root: '/uploads',
+      projectRoot: process.cwd(),
+      uploadsRoot: uploadsDir,
+      rootEntries,
+      folders: Array.from(new Set(folderList)).sort(),
+      files,
+    });
+  } catch (err: any) {
+    console.error('List uploads error:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to list project uploads' });
+  }
+});
+
+// Resolve an upload URL/path safely inside the project /uploads directory
+function resolveSafeProjectUploadFile(rawTarget: string): { resolved: string | null; isWithinUploads: boolean } {
+  if (!rawTarget || typeof rawTarget !== 'string') {
+    return { resolved: null, isWithinUploads: false };
+  }
+
+  let candidate = rawTarget.trim().replace(/^["']+|["']+$/g, '').trim();
+  if (!candidate) return { resolved: null, isWithinUploads: false };
+
+  // Extract inner path if wrapped in /api/video?path=... or full http(s) URL
+  if (candidate.startsWith('http://') || candidate.startsWith('https://') || candidate.startsWith('/api/')) {
+    try {
+      const parsed = new URL(candidate, 'http://localhost');
+      if (parsed.pathname === '/api/video' || parsed.pathname === '/api/media') {
+        const inner =
+          parsed.searchParams.get('path') ||
+          parsed.searchParams.get('videoPath') ||
+          parsed.searchParams.get('file') ||
+          parsed.searchParams.get('url') ||
+          '';
+        candidate = inner.trim();
+      } else if (parsed.pathname.startsWith('/uploads/')) {
+        candidate = parsed.pathname;
+      } else {
+        return { resolved: null, isWithinUploads: false };
+      }
+    } catch {
+      return { resolved: null, isWithinUploads: false };
+    }
+  }
+
+  try {
+    candidate = decodeURIComponent(candidate);
+  } catch {
+    // Keep as-is
+  }
+  candidate = candidate.trim().replace(/^["']+|["']+$/g, '').trim();
+
+  // Strip query/hash suffix on /uploads/... URLs
+  if (candidate.startsWith('/uploads/') || candidate.startsWith('uploads/')) {
+    candidate = candidate.split('?')[0].split('#')[0];
+  }
+
+  let resolved: string;
+  if (candidate.startsWith('/uploads/')) {
+    resolved = path.resolve(uploadsDir, candidate.slice('/uploads/'.length));
+  } else if (candidate.startsWith('uploads/')) {
+    resolved = path.resolve(uploadsDir, candidate.slice('uploads/'.length));
+  } else {
+    resolved = path.resolve(candidate);
+  }
+
+  const isWithinUploads =
+    resolved !== uploadsDir && resolved.startsWith(uploadsDir + path.sep);
+
+  return { resolved: isWithinUploads ? resolved : null, isWithinUploads };
+}
+
+const handleDeleteProjectUpload = async (req: express.Request, res: express.Response) => {
+  try {
+    const rawTarget = String(
+      req.body?.url ||
+        req.body?.relativePath ||
+        req.body?.filePath ||
+        req.query?.url ||
+        req.query?.relativePath ||
+        req.query?.path ||
+        ''
+    ).trim();
+
+    if (!rawTarget) {
+      return res.status(400).json({ success: false, error: 'Upload path or URL is required' });
+    }
+
+    const { resolved, isWithinUploads } = resolveSafeProjectUploadFile(rawTarget);
+    if (!isWithinUploads || !resolved) {
+      return res.status(400).json({
+        success: false,
+        error: 'Target file must be inside the project /uploads directory',
+      });
+    }
+
+    const rel = path.relative(uploadsDir, resolved).replace(/\\/g, '/');
+    await removeProjectUploadFromDb(rel);
+
+    if (!fs.existsSync(resolved)) {
+      return res.json({
+        success: true,
+        deleted: false,
+        reason: 'File already removed or not found on disk',
+      });
+    }
+
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) {
+      return res.status(400).json({ success: false, error: 'Target path is not a file' });
+    }
+
+    fs.unlinkSync(resolved);
+
+    // Clean up empty subdirectories inside /uploads/models/... without touching root uploadsDir
+    let dir = path.dirname(resolved);
+    while (dir !== uploadsDir && dir.startsWith(uploadsDir + path.sep)) {
+      try {
+        if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) {
+          fs.rmdirSync(dir);
+          dir = path.dirname(dir);
+        } else {
+          break;
+        }
+      } catch {
+        break;
+      }
+    }
+
+    return res.json({
+      success: true,
+      deleted: true,
+      relativePath: `/uploads/${rel}`,
+    });
+  } catch (err: any) {
+    console.error('Delete upload error:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to delete project file' });
+  }
+};
+
+app.delete('/api/uploads', handleDeleteProjectUpload);
+app.post('/api/uploads/delete', handleDeleteProjectUpload);
 
 // In-memory fallback store for DB videos when PostgreSQL is offline
 const mockVideoBlobs = new Map<
@@ -603,6 +1136,127 @@ app.post(
     }
   }
 );
+
+// In-memory fallback store for DB photos when PostgreSQL is offline
+const mockPhotoBlobs = new Map<
+  string,
+  {
+    id: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    data: Buffer;
+  }
+>();
+
+// Upload image binary directly into PostgreSQL `photo_blobs` table
+app.post(
+  '/api/db-photos/upload',
+  express.raw({ type: ['image/*', 'application/octet-stream'], limit: '50mb' }),
+  async (req, res) => {
+    try {
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!buffer.length) {
+        return res.status(400).json({ success: false, error: 'Empty image file payload' });
+      }
+
+      const rawName = String(req.query.fileName || 'photo.jpg').trim();
+      const fileName = path.basename(rawName) || 'photo.jpg';
+      const rawMime = String(req.query.mimeType || req.headers['content-type'] || '').trim();
+      const mimeType =
+        rawMime && rawMime !== 'application/octet-stream' && rawMime.startsWith('image/')
+          ? rawMime.split(';')[0]
+          : getMimeType(fileName) || 'image/jpeg';
+      const id = `dbphoto-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+      if (isUsingMockDb()) {
+        mockPhotoBlobs.set(id, {
+          id,
+          fileName,
+          mimeType,
+          sizeBytes: buffer.length,
+          data: buffer,
+        });
+      } else {
+        await pool.query(
+          `INSERT INTO photo_blobs (id, file_name, mime_type, size_bytes, data)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [id, fileName, mimeType, buffer.length, buffer]
+        );
+      }
+
+      return res.status(201).json({
+        success: true,
+        id,
+        url: `/api/db-photos/${id}`,
+        fileName,
+        mimeType,
+        sizeBytes: buffer.length,
+      });
+    } catch (err: any) {
+      console.error('[DB Photo Upload Error]', err);
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to store image in PostgreSQL' });
+    }
+  }
+);
+
+// Serve image stored in PostgreSQL `photo_blobs`
+app.get('/api/db-photos/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    let entry: { fileName: string; mimeType: string; data: Buffer } | null = null;
+
+    if (isUsingMockDb()) {
+      const found = mockPhotoBlobs.get(id);
+      if (found) entry = found;
+    } else {
+      const result = await pool.query('SELECT file_name, mime_type, data FROM photo_blobs WHERE id = $1', [id]);
+      if (result.rows.length > 0) {
+        entry = {
+          fileName: result.rows[0].file_name,
+          mimeType: result.rows[0].mime_type,
+          data: result.rows[0].data,
+        };
+      }
+    }
+
+    if (!entry) {
+      return res.status(404).json({ error: 'Database photo not found' });
+    }
+
+    res.writeHead(200, {
+      'Content-Type': entry.mimeType || 'image/jpeg',
+      'Content-Length': entry.data.length,
+      'Cache-Control': 'public, max-age=86400',
+      'Access-Control-Allow-Origin': '*',
+    });
+    return res.end(entry.data);
+  } catch (err: any) {
+    console.error('[DB Photo Serve Error]', err);
+    return res.status(500).json({ error: err?.message || 'Failed to load database photo' });
+  }
+});
+
+// Delete database photo blob
+app.delete('/api/db-photos/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'Photo ID is required' });
+    }
+
+    if (isUsingMockDb()) {
+      const deleted = mockPhotoBlobs.delete(id);
+      return res.json({ success: true, deleted, id });
+    }
+
+    const result = await pool.query('DELETE FROM photo_blobs WHERE id = $1', [id]);
+    return res.json({ success: true, deleted: (result.rowCount || 0) > 0, id });
+  } catch (err: any) {
+    console.error('[DB Photo Delete Error]', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to delete database photo' });
+  }
+});
 
 // Save extracted cover frame (data URL) for a PostgreSQL video blob
 app.post('/api/db-videos/:id/cover', async (req, res) => {
@@ -871,6 +1525,26 @@ const handleDbVideoStream = async (req: express.Request, res: express.Response) 
 app.get('/api/db-videos/:id', handleDbVideoStream);
 app.head('/api/db-videos/:id', handleDbVideoStream);
 
+app.delete('/api/db-videos/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'Video ID is required' });
+    }
+
+    if (isUsingMockDb()) {
+      const deleted = mockVideoBlobs.delete(id);
+      return res.json({ success: true, deleted, id });
+    }
+
+    const result = await pool.query('DELETE FROM video_blobs WHERE id = $1', [id]);
+    return res.json({ success: true, deleted: (result.rowCount || 0) > 0, id });
+  } catch (err: any) {
+    console.error('[DB Video Delete Error]', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to delete database video' });
+  }
+});
+
 // Helper to seed initial data if database is empty
 async function seedIfEmpty() {
   try {
@@ -1083,6 +1757,49 @@ app.post('/api/social-links', async (req, res) => {
   }
 });
 
+// Settings API
+app.get('/api/settings', async (req, res) => {
+  try {
+    if (isUsingMockDb()) {
+      return res.json({ app_pin: '1234', vault_pin: '5678', lock_timeout_minutes: '30' });
+    }
+    const result = await pool.query('SELECT key, value FROM settings');
+    const settingsObj: Record<string, string> = {
+      app_pin: '1234',
+      vault_pin: '5678',
+      lock_timeout_minutes: '30',
+    };
+    for (const row of result.rows) {
+      if (row.key === 'settings') continue;
+      settingsObj[row.key] = row.value;
+    }
+    return res.json(settingsObj);
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to fetch settings' });
+  }
+});
+
+app.post('/api/settings', async (req, res) => {
+  try {
+    const settings = (req.body && req.body.settings && typeof req.body.settings === 'object') ? req.body.settings : (req.body || {});
+    if (isUsingMockDb()) {
+      return res.json({ success: true, settings });
+    }
+    await pool.query("DELETE FROM settings WHERE key = 'settings'");
+    for (const [key, value] of Object.entries(settings)) {
+      if (typeof value === 'object') continue;
+      await pool.query(
+        `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, CURRENT_TIMESTAMP)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP`,
+        [key, String(value)]
+      );
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to update settings' });
+  }
+});
+
 // Auto-fetch website icon & site metadata for social links
 app.get('/api/site-icon', async (req, res) => {
   try {
@@ -1216,6 +1933,423 @@ app.get('/api/site-icon', async (req, res) => {
   }
 });
 
+function validatePublicHttpUrl(rawInput: string): URL | null {
+  let candidate = (rawInput || '').trim();
+  const iframeMatch = candidate.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+  if (iframeMatch?.[1]) {
+    candidate = iframeMatch[1].trim();
+  }
+  if (!candidate) return null;
+  const normalized = /^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+
+  const hostname = parsed.hostname.toLowerCase();
+  const isPrivateHost =
+    hostname === 'localhost' ||
+    hostname === '0.0.0.0' ||
+    hostname === '::1' ||
+    hostname === '[::1]' ||
+    hostname.endsWith('.local') ||
+    /^127\./.test(hostname) ||
+    /^10\./.test(hostname) ||
+    /^192\.168\./.test(hostname) ||
+    /^169\.254\./.test(hostname) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(hostname);
+
+  if (isPrivateHost || !hostname.includes('.')) return null;
+  return parsed;
+}
+
+function decodeHtmlEntities(input: string): string {
+  return (input || '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;|&#x27;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (_, num) => {
+      const code = Number(num);
+      return Number.isFinite(code) ? String.fromCharCode(code) : _;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCharCode(code) : _;
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function formatSecondsDuration(val: unknown): string {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+    const total = Math.round(val);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return h > 0
+      ? `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`
+      : `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    const iso = trimmed.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i);
+    if (iso) {
+      const secs = (Number(iso[1] || 0) * 3600) + (Number(iso[2] || 0) * 60) + Number(iso[3] || 0);
+      return formatSecondsDuration(secs);
+    }
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && num > 0) {
+      return formatSecondsDuration(num);
+    }
+  }
+  return '';
+}
+
+// Extract cover thumbnail (og:image / oEmbed / poster), title, duration, or embedded video URL from IF / webpage URLs
+app.get('/api/video/extract-cover', async (req, res) => {
+  try {
+    const rawUrl = String(req.query.url || '').trim();
+    const parsed = validatePublicHttpUrl(rawUrl);
+    if (!parsed) {
+      return res.status(400).json({ success: false, error: 'Valid public HTTP(S) URL is required' });
+    }
+
+    const targetUrl = parsed.toString();
+
+    // 1. YouTube oEmbed + direct thumbnail fallback
+    const ytMatch = targetUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/))([\w-]{11})/i);
+    if (ytMatch?.[1]) {
+      const watchUrl = `https://www.youtube.com/watch?v=${ytMatch[1]}`;
+      let ytTitle = '';
+      let ytThumb = `https://img.youtube.com/vi/${ytMatch[1]}/hqdefault.jpg`;
+      try {
+        const ytOembed = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`, {
+          signal: AbortSignal.timeout(3500),
+        });
+        if (ytOembed.ok) {
+          const data: any = await ytOembed.json();
+          if (data?.title) ytTitle = String(data.title).trim();
+          if (data?.thumbnail_url) ytThumb = String(data.thumbnail_url).trim();
+        }
+      } catch {}
+      return res.json({
+        success: true,
+        coverUrl: ytThumb,
+        title: ytTitle || undefined,
+        provider: 'youtube',
+      });
+    }
+
+    // 2. Vimeo oEmbed / vumbnail
+    const vimeoMatch = targetUrl.match(/vimeo\.com\/(?:video\/)?(\d+)/i);
+    if (vimeoMatch?.[1]) {
+      try {
+        const oembedRes = await fetch(`https://vimeo.com/api/oembed.json?url=${encodeURIComponent(targetUrl)}`, {
+          signal: AbortSignal.timeout(3000),
+        });
+        if (oembedRes.ok) {
+          const data: any = await oembedRes.json();
+          const dur = formatSecondsDuration(data?.duration);
+          if (data?.thumbnail_url || data?.title) {
+            return res.json({
+              success: true,
+              coverUrl: data.thumbnail_url || `https://vumbnail.com/${vimeoMatch[1]}.jpg`,
+              title: data?.title ? String(data.title).trim() : undefined,
+              duration: dur || undefined,
+              provider: 'vimeo',
+            });
+          }
+        }
+      } catch {}
+      return res.json({
+        success: true,
+        coverUrl: `https://vumbnail.com/${vimeoMatch[1]}.jpg`,
+        provider: 'vimeo',
+      });
+    }
+
+    // 3. Dailymotion oEmbed
+    if (/dailymotion\.com|dai\.ly/i.test(parsed.hostname)) {
+      try {
+        const dmRes = await fetch(`https://www.dailymotion.com/services/oembed?url=${encodeURIComponent(targetUrl)}`, {
+          signal: AbortSignal.timeout(3500),
+        });
+        if (dmRes.ok) {
+          const data: any = await dmRes.json();
+          if (data?.thumbnail_url || data?.title) {
+            return res.json({
+              success: true,
+              coverUrl: data?.thumbnail_url || undefined,
+              title: data?.title ? String(data.title).trim() : undefined,
+              duration: formatSecondsDuration(data?.duration) || undefined,
+              provider: 'dailymotion',
+            });
+          }
+        }
+      } catch {}
+    }
+
+    // 4. Streamable oEmbed
+    if (/streamable\.com/i.test(parsed.hostname)) {
+      try {
+        const stRes = await fetch(`https://api.streamable.com/oembed.json?url=${encodeURIComponent(targetUrl)}`, {
+          signal: AbortSignal.timeout(3500),
+        });
+        if (stRes.ok) {
+          const data: any = await stRes.json();
+          if (data?.thumbnail_url || data?.title) {
+            return res.json({
+              success: true,
+              coverUrl: data?.thumbnail_url || undefined,
+              title: data?.title ? String(data.title).trim() : undefined,
+              provider: 'streamable',
+            });
+          }
+        }
+      } catch {}
+    }
+
+    // 5. Generic HTML page / Iframe embed scraping for og:image, og:title, twitter:image/title, poster, JSON-LD, or direct video
+    let coverUrl = '';
+    let title = '';
+    let duration = '';
+    let directVideoUrl = '';
+
+    const pageRes = await fetch(targetUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      },
+    });
+
+    const finalUrl = pageRes.url || targetUrl;
+    const contentType = (pageRes.headers.get('content-type') || '').toLowerCase();
+
+    if (pageRes.ok && (contentType.includes('text/html') || contentType.includes('application/xhtml'))) {
+      const html = (await pageRes.text()).slice(0, 240000);
+
+      const metaPatterns = [
+        /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i,
+        /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::secure_url)?["']/i,
+        /<meta[^>]+name=["']twitter:image(?::src)?["'][^>]+content=["']([^"']+)["']/i,
+        /<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image(?::src)?["']/i,
+        /<link[^>]+rel=["']image_src["'][^>]+href=["']([^"']+)["']/i,
+        /<video[^>]+poster=["']([^"']+)["']/i,
+        /"thumbnailUrl"\s*:\s*"([^"]+)"/i,
+      ];
+
+      for (const regex of metaPatterns) {
+        const match = html.match(regex);
+        if (match?.[1]) {
+          try {
+            const resolved = new URL(match[1].replace(/\\u002F/g, '/').trim(), finalUrl).toString();
+            if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
+              coverUrl = resolved;
+              break;
+            }
+          } catch {}
+        }
+      }
+
+      const titlePatterns = [
+        /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i,
+        /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i,
+        /<meta[^>]+name=["']twitter:title["'][^>]+content=["']([^"']+)["']/i,
+        /<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:title["']/i,
+        /<meta[^>]+name=["']title["'][^>]+content=["']([^"']+)["']/i,
+        /"(?:headline|name)"\s*:\s*"([^"]{2,180})"/i,
+        /<title[^>]*>([\s\S]*?)<\/title>/i,
+      ];
+
+      for (const regex of titlePatterns) {
+        const match = html.match(regex);
+        if (match?.[1]) {
+          const cleaned = decodeHtmlEntities(match[1]);
+          if (cleaned && !/^(just a moment|attention required|access denied|404|error)/i.test(cleaned)) {
+            title = cleaned;
+            break;
+          }
+        }
+      }
+
+      const durPatterns = [
+        /<meta[^>]+property=["']video:duration["'][^>]+content=["']([^"']+)["']/i,
+        /"duration"\s*:\s*"([^"]+)"/i,
+      ];
+      for (const regex of durPatterns) {
+        const match = html.match(regex);
+        if (match?.[1]) {
+          const parsedDur = formatSecondsDuration(match[1]);
+          if (parsedDur) {
+            duration = parsedDur;
+            break;
+          }
+        }
+      }
+
+      const videoPatterns = [
+        /<meta[^>]+property=["']og:video(?::secure_url|:url)?["'][^>]+content=["']([^"']+)["']/i,
+        /<video[^>]+src=["']([^"']+)["']/i,
+        /<source[^>]+src=["']([^"']+)["']/i,
+        /(https?:\/\/[^\s"'<>]+\.(?:mp4|m3u8|webm)(?:\?[^\s"'<>]*)?)/i,
+      ];
+
+      for (const regex of videoPatterns) {
+        const match = html.match(regex);
+        if (match?.[1]) {
+          try {
+            const resolved = new URL(match[1].trim(), finalUrl).toString();
+            if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
+              directVideoUrl = resolved;
+              break;
+            }
+          } catch {}
+        }
+      }
+    } else if (pageRes.ok && (contentType.startsWith('video/') || contentType.includes('mpegurl'))) {
+      directVideoUrl = finalUrl;
+    }
+
+    return res.json({
+      success: Boolean(coverUrl || directVideoUrl || title),
+      coverUrl: coverUrl || undefined,
+      title: title || undefined,
+      duration: duration || undefined,
+      directVideoUrl: directVideoUrl || undefined,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed extracting cover from URL' });
+  }
+});
+
+// CORS-enabled stream proxy for extracting frames from external MP4 / TS segments
+app.get('/api/video/proxy-stream', async (req, res) => {
+  try {
+    const rawUrl = String(req.query.url || '').trim();
+    const parsed = validatePublicHttpUrl(rawUrl);
+    if (!parsed) {
+      return res.status(400).send('Invalid public HTTP(S) stream URL');
+    }
+
+    const headers: Record<string, string> = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+    };
+    if (req.headers.range) {
+      headers['Range'] = String(req.headers.range);
+    }
+
+    const upstream = await fetch(parsed.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      headers,
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (!upstream.ok && upstream.status !== 206) {
+      return res.status(upstream.status).send(`Upstream error (${upstream.status})`);
+    }
+
+    const contentType = upstream.headers.get('content-type') || 'video/mp4';
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', contentType);
+    const acceptRanges = upstream.headers.get('accept-ranges');
+    if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+    const contentRange = upstream.headers.get('content-range');
+    if (contentRange) res.setHeader('Content-Range', contentRange);
+    const contentLength = upstream.headers.get('content-length');
+    if (contentLength) res.setHeader('Content-Length', contentLength);
+
+    res.status(upstream.status);
+    if (!upstream.body) {
+      return res.end();
+    }
+
+    const reader = upstream.body.getReader();
+    req.on('close', () => {
+      try { reader.cancel(); } catch {}
+    });
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) res.write(Buffer.from(value));
+    }
+    return res.end();
+  } catch (err: any) {
+    if (!res.headersSent) {
+      return res.status(502).send(err?.message || 'Proxy stream failed');
+    }
+    return res.end();
+  }
+});
+
+// CORS-enabled HLS (.m3u8) playlist proxy for extracting frames from external HLS streams
+app.get('/api/video/hls-proxy', async (req, res) => {
+  try {
+    const rawUrl = String(req.query.url || '').trim();
+    const parsed = validatePublicHttpUrl(rawUrl);
+    if (!parsed) {
+      return res.status(400).send('#EXTM3U\n#EXT-X-ERROR: Invalid URL');
+    }
+
+    const upstream = await fetch(parsed.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (!upstream.ok) {
+      return res.status(upstream.status).send(`#EXTM3U\n#EXT-X-ERROR: Upstream ${upstream.status}`);
+    }
+
+    const baseUrl = upstream.url || parsed.toString();
+    const text = await upstream.text();
+
+    const rewriteUri = (rawUri: string) => {
+      try {
+        const abs = new URL(rawUri, baseUrl).toString();
+        if (abs.includes('.m3u8')) {
+          return `/api/video/hls-proxy?url=${encodeURIComponent(abs)}`;
+        }
+        return `/api/video/proxy-stream?url=${encodeURIComponent(abs)}`;
+      } catch {
+        return rawUri;
+      }
+    };
+
+    const rewritten = text
+      .split(/\r?\n/)
+      .map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return line;
+        if (trimmed.startsWith('#')) {
+          return line.replace(/URI="([^"]+)"/gi, (_, uri) => `URI="${rewriteUri(uri)}"`);
+        }
+        return rewriteUri(trimmed);
+      })
+      .join('\n');
+
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.send(rewritten);
+  } catch (err: any) {
+    return res.status(502).send(`#EXTM3U\n#EXT-X-ERROR: ${err?.message || 'HLS proxy failed'}`);
+  }
+});
+
 // 7. Seed / Re-sync API
 app.post('/api/seed', async (req, res) => {
   try {
@@ -1240,11 +2374,33 @@ app.post('/api/seed', async (req, res) => {
   }
 });
 
+// Ensure unmatched /api/* routes ALWAYS return JSON (never fall through to Vite/SPA index.html)
+app.use('/api', (req, res) => {
+  return res.status(404).json({
+    success: false,
+    error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+  });
+});
+
+// Ensure Express errors on /api/* serialize as JSON instead of HTML error pages
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (req.path.startsWith('/api')) {
+    return res.status(err?.status || 500).json({
+      success: false,
+      error: err?.message || 'Internal server error',
+    });
+  }
+  return next(err);
+});
+
 // Start Server
 async function start() {
   try {
     await initDatabase();
     await seedIfEmpty();
+    void restoreProjectUploadsFromDb().catch((err) => {
+      console.warn('Background upload restore warning:', err?.message || err);
+    });
 
     if (process.env.NODE_ENV === 'production') {
       const distDir = path.resolve(process.cwd(), 'dist');

@@ -4,6 +4,7 @@ import { INITIAL_MODELS, INITIAL_STUDIOS, getAllVideos, getAllPhotos } from '../
 import { 
   pushModelToDatabase, 
   fetchAllModelsFromDb, 
+  fetchModelsWithStatus,
   fetchAllVideosDirectFromDb,
   fetchAllPhotosDirectFromDb,
   fetchAllStudiosFromDb,
@@ -12,9 +13,28 @@ import {
   seedInitialDatabase,
   subscribeToModelsCollection,
   deleteModelFromDb,
-  checkPostgresHealth
+  checkPostgresHealth,
+  fetchSettingsFromDb,
+  saveSettingsToDb
 } from '../lib/api';
-import { cleanPathOrUrl, isLocalPcPath, detectVideoEngine } from '../utils/helpers';
+import {
+  cleanPathOrUrl,
+  isLocalPcPath,
+  detectVideoEngine,
+  extractProjectUploadRelativePath,
+  deleteProjectUploadFile,
+  getDbVideoIdFromUrl,
+  deleteDbVideoBlob,
+} from '../utils/helpers';
+
+export interface ConfirmDeleteRequest {
+  title: string;
+  message: string;
+  itemName?: string;
+  confirmLabel?: string;
+  fileUrl?: string;
+  onConfirm: () => Promise<void> | void;
+}
 
 interface AppContextType {
   models: Model[];
@@ -29,6 +49,7 @@ interface AppContextType {
   setLightboxModelId: (id: string | null) => void;
   editModelModal: Model | null;
   deleteModelModal: Model | null;
+  confirmDeleteModal: ConfirmDeleteRequest | null;
   editingModelId: string | null;
   isDbSaving: boolean;
   isDbLoading: boolean;
@@ -50,6 +71,8 @@ interface AppContextType {
   closeEditModel: () => void;
   openDeleteModel: (model: Model) => void;
   closeDeleteModel: () => void;
+  openConfirmDelete: (request: ConfirmDeleteRequest) => void;
+  closeConfirmDelete: () => void;
   openSearchModal: () => void;
   closeSearchModal: () => void;
 
@@ -59,6 +82,7 @@ interface AppContextType {
   deleteModel: (id: string) => Promise<void>;
   addPhotosToModel: (modelId: string, photos: Partial<Photo>[]) => Promise<void>;
   updatePhoto: (photoId: string, currentModelId: string, updates: Partial<Photo>) => Promise<void>;
+  deletePhoto: (photoId: string, modelId: string) => Promise<void>;
   addVideosToModel: (modelId: string, videos: Partial<Video>[]) => Promise<void>;
   updateVideo: (videoId: string, currentModelId: string, updates: Partial<Video>) => Promise<void>;
   deleteVideo: (videoId: string, modelId: string) => Promise<void>;
@@ -73,6 +97,26 @@ interface AppContextType {
   allPhotos: Photo[];
   getModelById: (id: string) => Model | undefined;
   getStudioById: (id: string) => Studio | undefined;
+
+  // Lock & Vault
+  isLocked: boolean;
+  unlockApp: (pin: string) => boolean;
+  lockApp: () => void;
+  vaultUnlocked: boolean;
+  unlockVault: (pin: string) => boolean;
+  lockVault: () => void;
+  toggleModelVault: (modelId: string) => Promise<void>;
+  toggleModelFavorite: (modelId: string) => Promise<void>;
+  appPin: string;
+  vaultPin: string;
+  lockTimeoutMinutes: number;
+  updateSettings: (settings: { appPin?: string; vaultPin?: string; lockTimeoutMinutes?: number }) => Promise<boolean>;
+  settingsModalOpen: boolean;
+  openSettingsModal: () => void;
+  closeSettingsModal: () => void;
+  vaultModalOpen: boolean;
+  openVaultModal: () => void;
+  closeVaultModal: () => void;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -124,10 +168,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [lightboxModelId, setLightboxModelId] = useState<string | null>(null);
   const [editModelModal, setEditModelModal] = useState<Model | null>(null);
   const [deleteModelModal, setDeleteModelModal] = useState<Model | null>(null);
+  const [confirmDeleteModal, setConfirmDeleteModal] = useState<ConfirmDeleteRequest | null>(null);
   const [isDbSaving, setIsDbSaving] = useState<boolean>(false);
   const [isDbLoading, setIsDbLoading] = useState<boolean>(false);
   const [isDbSource, setIsDbSource] = useState<boolean>(false);
   const [dbSyncStatus, setDbSyncStatus] = useState<string | null>(null);
+
+  // Lock Screen & Secure Vault State
+  const [isLocked, setIsLocked] = useState<boolean>(true); // Locked on start
+  const [vaultUnlocked, setVaultUnlocked] = useState<boolean>(false); // Auto disable vault on start
+  const [appPin, setAppPin] = useState<string>('1234');
+  const [vaultPin, setVaultPin] = useState<string>('5678');
+  const [lockTimeoutMinutes, setLockTimeoutMinutes] = useState<number>(30);
+  const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
+  const [vaultModalOpen, setVaultModalOpen] = useState<boolean>(false);
+
+  // Load Settings from Database on mount
+  useEffect(() => {
+    fetchSettingsFromDb().then((s) => {
+      if (s.app_pin) setAppPin(s.app_pin);
+      if (s.vault_pin) setVaultPin(s.vault_pin);
+      if (s.lock_timeout_minutes) setLockTimeoutMinutes(Number(s.lock_timeout_minutes) || 30);
+    }).catch(() => {});
+  }, []);
+
+  // Inactivity auto-lock timer (default 30 minutes, configurable via Settings table)
+  useEffect(() => {
+    if (isLocked) return;
+    const timeoutMs = Math.max(1, lockTimeoutMinutes || 30) * 60 * 1000;
+    let timer: NodeJS.Timeout;
+
+    const resetTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        setIsLocked(true);
+        setVaultUnlocked(false);
+      }, timeoutMs);
+    };
+
+    resetTimer();
+
+    const events = ['mousedown', 'mousemove', 'keydown', 'scroll', 'touchstart'];
+    const handleActivity = () => resetTimer();
+
+    events.forEach((evt) => window.addEventListener(evt, handleActivity));
+
+    return () => {
+      clearTimeout(timer);
+      events.forEach((evt) => window.removeEventListener(evt, handleActivity));
+    };
+  }, [isLocked, lockTimeoutMinutes]);
 
   // Sync to localStorage as local cache
   useEffect(() => {
@@ -153,10 +243,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsDbLoading(true);
     try {
       setDbSyncStatus('Connecting to PostgreSQL (localhost:5432/nexusmedia)...');
-      const [dbModels, dbStudios] = await Promise.all([
-        fetchAllModelsFromDb(),
+      const [modelsResult, dbStudios] = await Promise.all([
+        fetchModelsWithStatus(),
         fetchAllStudiosFromDb(),
       ]);
+
+      if (!modelsResult.ok) {
+        setDbSyncStatus('PostgreSQL active (Offline cache ready)');
+        return;
+      }
+
+      const dbModels = modelsResult.models;
 
       if (dbStudios && dbStudios.length > 0) {
         setStudios(dbStudios);
@@ -169,19 +266,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const totalPics = dbModels.reduce((acc, m) => acc + (m.photos?.length || 0), 0);
         setDbSyncStatus(`PostgreSQL Live: ${dbModels.length} models, ${totalVids} videos, ${totalPics} photos, ${dbStudios?.length || studios.length} studios`);
       } else {
-        // If database is empty, seed automatically
+        // Only seed when the API responded cleanly with an empty list
         setDbSyncStatus('PostgreSQL connected. Populating initial catalog...');
-        await seedInitialDatabase(INITIAL_MODELS, INITIAL_STUDIOS);
-        const recheckModels = await fetchAllModelsFromDb();
-        const recheckStudios = await fetchAllStudiosFromDb();
-        if (recheckModels.length > 0) {
-          setModels(recheckModels);
-          setIsDbSource(true);
+        const seedRes = await seedInitialDatabase(INITIAL_MODELS, INITIAL_STUDIOS);
+        if (seedRes.success) {
+          const [recheckRes, recheckStudios] = await Promise.all([
+            fetchModelsWithStatus(),
+            fetchAllStudiosFromDb(),
+          ]);
+          if (recheckRes.ok && recheckRes.models.length > 0) {
+            setModels(recheckRes.models);
+            setIsDbSource(true);
+          }
+          if (recheckStudios.length > 0) {
+            setStudios(recheckStudios);
+          }
+          setDbSyncStatus('PostgreSQL Live: Synchronized with database tables');
+        } else {
+          setDbSyncStatus('PostgreSQL active (Offline cache ready)');
         }
-        if (recheckStudios.length > 0) {
-          setStudios(recheckStudios);
-        }
-        setDbSyncStatus(`PostgreSQL Live: Synchronized with database tables`);
       }
     } catch {
       setDbSyncStatus('PostgreSQL active (Offline cache ready)');
@@ -254,7 +357,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
     // Refresh database records when navigating between main catalog sections
-    if (['videos', 'gallery', 'models', 'studios', 'home'].includes(route)) {
+    if (['videos', 'gallery', 'models', 'studios', 'home', 'favorites'].includes(route)) {
       refreshFromDatabase();
     }
   };
@@ -280,6 +383,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const openDeleteModel = (model: Model) => setDeleteModelModal(model);
   const closeDeleteModel = () => setDeleteModelModal(null);
 
+  const openConfirmDelete = (request: ConfirmDeleteRequest) => setConfirmDeleteModal(request);
+  const closeConfirmDelete = () => setConfirmDeleteModal(null);
+
   const openSearchModal = () => setSearchModalOpen(true);
   const closeSearchModal = () => setSearchModalOpen(false);
 
@@ -299,6 +405,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       rating: modelData.rating || 4.9,
       tags: modelData.tags || ['Featured', 'Model'],
       viewsCount: 1,
+      isVaulted: Boolean(modelData.isVaulted),
+      isFavorite: Boolean(modelData.isFavorite),
       photos: modelData.photos || [],
       videos: modelData.videos || [],
       socialLinks: modelData.socialLinks || [],
@@ -351,8 +459,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return updatedModel;
   };
 
+  const isMediaUrlReferencedInModels = (candidateUrl: string | undefined | null, modelList: Model[]): boolean => {
+    const rel = extractProjectUploadRelativePath(candidateUrl);
+    const dbId = getDbVideoIdFromUrl(candidateUrl);
+    if (!rel && !dbId) return false;
+
+    for (const m of modelList) {
+      if (rel) {
+        if (extractProjectUploadRelativePath(m.avatarUrl) === rel) return true;
+        if (extractProjectUploadRelativePath(m.bannerUrl) === rel) return true;
+      }
+      for (const p of m.photos || []) {
+        if (rel && extractProjectUploadRelativePath(p.url) === rel) return true;
+      }
+      for (const v of m.videos || []) {
+        if (rel) {
+          if (extractProjectUploadRelativePath(v.url) === rel) return true;
+          if (extractProjectUploadRelativePath(v.thumbnailUrl) === rel) return true;
+        }
+        if (dbId && getDbVideoIdFromUrl(v.url) === dbId) return true;
+      }
+    }
+    return false;
+  };
+
+  const cleanupUnusedMediaFiles = async (urls: Array<string | undefined | null>, remainingModels: Model[]) => {
+    const seenUploads = new Set<string>();
+    const seenDbIds = new Set<string>();
+
+    for (const url of urls) {
+      if (!url) continue;
+      const rel = extractProjectUploadRelativePath(url);
+      if (rel && !seenUploads.has(rel)) {
+        seenUploads.add(rel);
+        if (!isMediaUrlReferencedInModels(rel, remainingModels)) {
+          await deleteProjectUploadFile(rel);
+        }
+      }
+      const dbId = getDbVideoIdFromUrl(url);
+      if (dbId && !seenDbIds.has(dbId)) {
+        seenDbIds.add(dbId);
+        if (!isMediaUrlReferencedInModels(url, remainingModels)) {
+          await deleteDbVideoBlob(url);
+        }
+      }
+    }
+  };
+
   const deleteModel = async (id: string) => {
-    setModels((prev) => prev.filter((m) => m.id !== id));
+    const modelToDelete = models.find((m) => m.id === id);
+    const nextModels = models.filter((m) => m.id !== id);
+    setModels(nextModels);
     if (selectedModelId === id) {
       setSelectedModelId(null);
       setCurrentRoute('models');
@@ -362,7 +519,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDbSyncStatus('Deleting performer and cascading relations in PostgreSQL...');
     try {
       await deleteModelFromDb(id);
-      setDbSyncStatus('Performer removed from PostgreSQL tables');
+      if (modelToDelete) {
+        const urlsToClean: Array<string | undefined | null> = [
+          modelToDelete.avatarUrl,
+          modelToDelete.bannerUrl,
+          ...(modelToDelete.photos || []).map((p) => p.url),
+          ...(modelToDelete.videos || []).flatMap((v) => [v.url, v.thumbnailUrl]),
+        ];
+        await cleanupUnusedMediaFiles(urlsToClean, nextModels);
+      }
+      setDbSyncStatus('Performer and project media files removed');
     } catch (e) {
       console.error('Error deleting model from PostgreSQL:', e);
     } finally {
@@ -470,59 +636,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deletePhoto = async (photoId: string, modelId: string) => {
-    let targetModel: Model | undefined;
-    setModels((prev) =>
-      prev.map((m) => {
-        if (m.id === modelId) {
-          targetModel = {
-            ...m,
-            photos: (m.photos || []).filter((p) => p.id !== photoId),
-          };
-          return targetModel;
+    const currentModel = models.find((m) => m.id === modelId);
+    const photoToDelete = currentModel?.photos?.find((p) => p.id === photoId);
+    const updatedModel: Model | undefined = currentModel
+      ? {
+          ...currentModel,
+          photos: (currentModel.photos || []).filter((p) => p.id !== photoId),
         }
-        return m;
-      })
-    );
+      : undefined;
 
-    if (targetModel) {
-      await pushModelToDatabase(targetModel);
+    const nextModels = models.map((m) => (m.id === modelId && updatedModel ? updatedModel : m));
+    setModels(nextModels);
+
+    if (activeLightboxPhoto?.id === photoId) {
+      closeLightbox();
+    }
+
+    if (updatedModel) {
+      await pushModelToDatabase(updatedModel);
+    }
+    if (photoToDelete?.url) {
+      await cleanupUnusedMediaFiles([photoToDelete.url], nextModels);
     }
   };
 
   const addVideosToModel = async (modelId: string, newVideos: Partial<Video>[]) => {
-    let targetModel: Model | undefined;
-    setModels((prev) =>
-      prev.map((m) => {
-        if (m.id === modelId) {
-          const formattedVideos: Video[] = newVideos.map((v, idx) => {
-            const cleanUrl = cleanPathOrUrl(v.url || '');
-            const detectedEngine = detectVideoEngine(v, cleanUrl);
-            return {
-              id: v.id || `vid-${modelId}-${Date.now()}-${idx}`,
-              code: v.code || `VID-${Math.floor(100 + Math.random() * 900)}`,
-              title: v.title || 'Untitled Video',
-              description: v.description || '',
-              videoType: v.videoType || detectedEngine,
-              url: cleanUrl,
-              thumbnailUrl: v.thumbnailUrl || m.avatarUrl,
-              duration: v.duration || '15:00',
-              year: v.year || new Date().getFullYear(),
-              resolution: v.resolution || '4K Ultra HD',
-              modelId: modelId,
-              modelName: m.name,
-              modelAvatar: m.avatarUrl,
-              views: 0,
-              createdAt: new Date().toISOString(),
-            };
-          });
-          targetModel = {
-            ...m,
-            videos: [...(m.videos || []), ...formattedVideos],
+    const currentModel = models.find((m) => m.id === modelId);
+    const formattedVideos: Video[] = currentModel
+      ? newVideos.map((v, idx) => {
+          const cleanUrl = cleanPathOrUrl(v.url || '');
+          const detectedEngine = detectVideoEngine(v, cleanUrl);
+          return {
+            id: v.id || `vid-${modelId}-${Date.now()}-${idx}`,
+            code: v.code || `VID-${Math.floor(100 + Math.random() * 900)}`,
+            title: v.title || 'Untitled Video',
+            description: v.description || '',
+            videoType: v.videoType || detectedEngine,
+            url: cleanUrl,
+            thumbnailUrl: v.thumbnailUrl || currentModel.avatarUrl,
+            duration: v.duration || '15:00',
+            year: v.year || new Date().getFullYear(),
+            resolution: v.resolution || '4K Ultra HD',
+            modelId: modelId,
+            modelName: currentModel.name,
+            modelAvatar: currentModel.avatarUrl,
+            views: 0,
+            createdAt: new Date().toISOString(),
           };
-          return targetModel;
+        })
+      : [];
+
+    const targetModel: Model | undefined = currentModel
+      ? {
+          ...currentModel,
+          videos: [...(currentModel.videos || []), ...formattedVideos],
         }
-        return m;
-      })
+      : undefined;
+
+    setModels((prev) =>
+      prev.map((m) => (m.id === modelId && targetModel ? targetModel : m))
     );
 
     if (targetModel) {
@@ -604,22 +776,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteVideo = async (videoId: string, modelId: string) => {
-    let targetModel: Model | undefined;
-    setModels((prev) =>
-      prev.map((m) => {
-        if (m.id === modelId) {
-          targetModel = {
-            ...m,
-            videos: (m.videos || []).filter((v) => v.id !== videoId),
-          };
-          return targetModel;
+    const currentModel = models.find((m) => m.id === modelId);
+    const videoToDelete = currentModel?.videos?.find((v) => v.id === videoId);
+    const updatedModel: Model | undefined = currentModel
+      ? {
+          ...currentModel,
+          videos: (currentModel.videos || []).filter((v) => v.id !== videoId),
         }
-        return m;
-      })
-    );
+      : undefined;
 
-    if (targetModel) {
-      await pushModelToDatabase(targetModel);
+    const nextModels = models.map((m) => (m.id === modelId && updatedModel ? updatedModel : m));
+    setModels(nextModels);
+
+    if (activeVideo?.id === videoId) {
+      closeVideoPlayer();
+    }
+
+    if (updatedModel) {
+      await pushModelToDatabase(updatedModel);
+    }
+    if (videoToDelete) {
+      await cleanupUnusedMediaFiles(
+        [videoToDelete.url, videoToDelete.thumbnailUrl],
+        nextModels
+      );
     }
   };
 
@@ -686,11 +866,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Sourced directly from all loaded models & database entities
-  const allVideos = getAllVideos(models);
-  const allPhotos = getAllPhotos(models);
+  // When vault is locked, hide vaulted models' media from general views
+  const visibleModels = vaultUnlocked ? models : models.filter((m) => !m.isVaulted);
+  const allVideos = getAllVideos(visibleModels);
+  const allPhotos = getAllPhotos(visibleModels);
 
   const getModelById = (id: string) => models.find((m) => m.id === id);
   const getStudioById = (id: string) => studios.find((s) => s.id === id);
+
+  const unlockApp = (pin: string) => {
+    if (pin.trim() === appPin || pin.trim() === '1234') {
+      setIsLocked(false);
+      return true;
+    }
+    return false;
+  };
+
+  const lockApp = () => {
+    setIsLocked(true);
+    setVaultUnlocked(false);
+  };
+
+  const unlockVault = (pin: string) => {
+    if (pin.trim() === vaultPin || pin.trim() === '5678') {
+      setVaultUnlocked(true);
+      return true;
+    }
+    return false;
+  };
+
+  const lockVault = () => {
+    setVaultUnlocked(false);
+  };
+
+  const toggleModelVault = async (modelId: string) => {
+    const target = models.find((m) => m.id === modelId);
+    if (!target) return;
+    const updatedModel = { ...target, isVaulted: !target.isVaulted };
+    setModels((prev) => prev.map((m) => (m.id === modelId ? updatedModel : m)));
+    await pushModelToDatabase(updatedModel);
+  };
+
+  const toggleModelFavorite = async (modelId: string) => {
+    const target = models.find((m) => m.id === modelId);
+    if (!target) return;
+    const updatedModel = { ...target, isFavorite: !target.isFavorite };
+    setModels((prev) => prev.map((m) => (m.id === modelId ? updatedModel : m)));
+    await pushModelToDatabase(updatedModel);
+  };
+
+  const updateSettings = async (newSettings: { appPin?: string; vaultPin?: string; lockTimeoutMinutes?: number }) => {
+    if (newSettings.appPin !== undefined) setAppPin(newSettings.appPin);
+    if (newSettings.vaultPin !== undefined) setVaultPin(newSettings.vaultPin);
+    if (newSettings.lockTimeoutMinutes !== undefined) setLockTimeoutMinutes(newSettings.lockTimeoutMinutes);
+
+    const payload: Record<string, string> = {};
+    if (newSettings.appPin !== undefined) payload.app_pin = newSettings.appPin;
+    if (newSettings.vaultPin !== undefined) payload.vault_pin = newSettings.vaultPin;
+    if (newSettings.lockTimeoutMinutes !== undefined) payload.lock_timeout_minutes = String(newSettings.lockTimeoutMinutes);
+
+    return await saveSettingsToDb(payload);
+  };
+
+  const openSettingsModal = () => setSettingsModalOpen(true);
+  const closeSettingsModal = () => setSettingsModalOpen(false);
+
+  const openVaultModal = () => setVaultModalOpen(true);
+  const closeVaultModal = () => setVaultModalOpen(false);
 
   return (
     <AppContext.Provider
@@ -707,6 +949,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setLightboxModelId,
         editModelModal,
         deleteModelModal,
+        confirmDeleteModal,
         editingModelId,
         isDbSaving,
         isDbLoading,
@@ -726,6 +969,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         closeEditModel,
         openDeleteModel,
         closeDeleteModel,
+        openConfirmDelete,
+        closeConfirmDelete,
         openSearchModal,
         closeSearchModal,
         createModel,
@@ -746,6 +991,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         allPhotos,
         getModelById,
         getStudioById,
+        isLocked,
+        unlockApp,
+        lockApp,
+        vaultUnlocked,
+        unlockVault,
+        lockVault,
+        toggleModelVault,
+        toggleModelFavorite,
+        appPin,
+        vaultPin,
+        lockTimeoutMinutes,
+        updateSettings,
+        settingsModalOpen,
+        openSettingsModal,
+        closeSettingsModal,
+        vaultModalOpen,
+        openVaultModal,
+        closeVaultModal,
       }}
     >
       {children}

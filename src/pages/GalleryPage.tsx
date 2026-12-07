@@ -22,11 +22,19 @@ import {
   Edit3,
   Trash2,
   Save,
-  FileText
+  FileText,
+  FolderOpen
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Photo } from '../types';
-import { resolveMediaUrl, isLocalPcPath, readFileAsDataUrl } from '../utils/helpers';
+import { ProjectUploadsModal } from '../components/ProjectUploadsModal';
+import {
+  resolveMediaUrl,
+  isLocalPcPath,
+  uploadImageFileToProjectFolder,
+  uploadImageFileToPostgresDb,
+  copyLocalFileToProjectFolderIfNeeded,
+} from '../utils/helpers';
 
 export const GalleryPage: React.FC = () => {
   const { 
@@ -38,7 +46,8 @@ export const GalleryPage: React.FC = () => {
     isDbLoading,
     addPhotosToModel,
     updatePhoto,
-    deletePhoto
+    deletePhoto,
+    openConfirmDelete
   } = useApp();
 
   const [selectedModelFilter, setSelectedModelFilter] = useState<string>('all');
@@ -51,6 +60,8 @@ export const GalleryPage: React.FC = () => {
   const [photoDescription, setPhotoDescription] = useState<string>('');
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [previewUrls, setPreviewUrls] = useState<string[]>([]);
+  const [isUploadingLocalFiles, setIsUploadingLocalFiles] = useState<boolean>(false);
+  const [isUploadingDbPhotos, setIsUploadingDbPhotos] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [copiedPathId, setCopiedPathId] = useState<string | null>(null);
 
@@ -64,24 +75,54 @@ export const GalleryPage: React.FC = () => {
   const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const dbFileInputRef = useRef<HTMLInputElement>(null);
   const editFileInputRef = useRef<HTMLInputElement>(null);
+  const [projectFolderTarget, setProjectFolderTarget] = useState<'add' | 'edit' | null>(null);
 
-  // Handle local file selection for new photo import
+  // Handle local file selection for new photo import (copies immediately to project /uploads folder)
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files: File[] = Array.from(e.target.files || []);
     if (files.length === 0) return;
-    
-    setSelectedFiles(files);
-    
-    try {
-      const previews = await Promise.all(files.map((f: File) => readFileAsDataUrl(f)));
-      setPreviewUrls(previews);
 
-      if (previews.length > 0) {
-        setLocalPhotoPath(previews[0]);
+    const activeTargetId = targetModelId || (models.length > 0 ? models[0].id : '');
+    const activeModel = models.find((m) => m.id === activeTargetId);
+
+    setIsUploadingLocalFiles(true);
+    try {
+      const uploadedUrls: string[] = [];
+      for (const file of files) {
+        const uploadedUrl = await uploadImageFileToProjectFolder(file, activeModel?.name);
+        uploadedUrls.push(uploadedUrl);
       }
+      setSelectedFiles([]);
+      setPreviewUrls((prev) => Array.from(new Set([...prev, ...uploadedUrls])));
+      setLocalPhotoPath(uploadedUrls.join(', '));
     } catch (err) {
-      console.error('Failed reading selected file:', err);
+      console.error('Failed uploading local image(s) to project folder:', err);
+    } finally {
+      setIsUploadingLocalFiles(false);
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleUploadDbPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files: File[] = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    setIsUploadingDbPhotos(true);
+    try {
+      const uploadedUrls: string[] = [];
+      for (const file of files) {
+        const uploaded = await uploadImageFileToPostgresDb(file);
+        uploadedUrls.push(uploaded.url);
+      }
+      setPreviewUrls((prev) => Array.from(new Set([...prev, ...uploadedUrls])));
+      setLocalPhotoPath(uploadedUrls.join(', '));
+    } catch (err) {
+      console.error('Failed uploading image(s) to PostgreSQL:', err);
+    } finally {
+      setIsUploadingDbPhotos(false);
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -90,40 +131,65 @@ export const GalleryPage: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setEditUrl(dataUrl);
+      const targetModel = models.find((m) => m.id === editModelId) || models.find((m) => m.id === editingPhoto?.modelId);
+      const uploadedUrl = await uploadImageFileToProjectFolder(file, targetModel?.name);
+      setEditUrl(uploadedUrl);
     } catch (err) {
-      console.error('Failed reading edit file:', err);
+      console.error('Failed uploading edit file:', err);
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
-  // Submit local photo(s) to model / gallery database
+  // Submit local photo(s) to model / gallery database (uploads multi-images to /uploads/models/{modelName}/images)
   const handleImportLocalPhotos = async (e: React.FormEvent) => {
     e.preventDefault();
-    const finalPaths: string[] = [];
-
-    if (previewUrls.length > 0) {
-      previewUrls.forEach((url) => finalPaths.push(url));
-    }
-    if (localPhotoPath.trim() && !finalPaths.includes(localPhotoPath.trim())) {
-      finalPaths.push(localPhotoPath.trim());
-    }
-
-    if (finalPaths.length === 0) return;
-
     const activeTargetId = targetModelId || (models.length > 0 ? models[0].id : '');
     if (!activeTargetId) return;
 
+    const activeModel = models.find((m) => m.id === activeTargetId);
+    const finalPaths: string[] = [];
+
     setIsSubmitting(true);
     try {
+      if (selectedFiles.length > 0) {
+        for (const file of selectedFiles) {
+          const uploadedUrl = await uploadImageFileToProjectFolder(file, activeModel?.name);
+          finalPaths.push(uploadedUrl);
+        }
+      } else {
+        const rawEntries: string[] = [];
+        if (previewUrls.length > 0) {
+          previewUrls.forEach((url) => rawEntries.push(url));
+        }
+        if (localPhotoPath.trim() && !rawEntries.includes(localPhotoPath.trim())) {
+          localPhotoPath
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .forEach((entry) => {
+              if (!rawEntries.includes(entry)) rawEntries.push(entry);
+            });
+        }
+        for (const entry of rawEntries) {
+          const copiedOrUrl = await copyLocalFileToProjectFolderIfNeeded(entry, 'image', activeModel?.name);
+          if (copiedOrUrl) finalPaths.push(copiedOrUrl);
+        }
+      }
+
+      if (finalPaths.length === 0) return;
+
       const photosToAdd = finalPaths.map((pUrl, idx) => ({
         url: pUrl,
-        description: photoDescription.trim() || (finalPaths.length > 1 ? `Local photo ${idx + 1}` : 'Local PC photo capture'),
+        description:
+          photoDescription.trim() ||
+          (selectedFiles[idx]?.name ? selectedFiles[idx].name.replace(/\.[^/.]+$/, '') : '') ||
+          (finalPaths.length > 1 ? `Local photo ${idx + 1}` : 'Local PC photo capture'),
         aspectRatio: 'portrait' as const,
       }));
 
       await addPhotosToModel(activeTargetId, photosToAdd);
-      
+
       // Reset form
       setLocalPhotoPath('');
       setPhotoDescription('');
@@ -156,8 +222,14 @@ export const GalleryPage: React.FC = () => {
 
     setIsSavingEdit(true);
     try {
+      const targetModel = models.find((m) => m.id === (editModelId || editingPhoto.modelId));
+      const finalPhotoUrl = await copyLocalFileToProjectFolderIfNeeded(
+        editUrl.trim(),
+        'image',
+        targetModel?.name
+      );
       await updatePhoto(editingPhoto.id, editingPhoto.modelId, {
-        url: editUrl.trim(),
+        url: finalPhotoUrl,
         description: editDescription.trim() || null,
         modelId: editModelId || editingPhoto.modelId,
         aspectRatio: editAspectRatio,
@@ -173,18 +245,24 @@ export const GalleryPage: React.FC = () => {
   };
 
   // Delete a photo directly
-  const handleDeletePhoto = async (photo: Photo, e?: React.MouseEvent) => {
+  const handleDeletePhoto = (photo: Photo, e?: React.MouseEvent) => {
     e?.stopPropagation();
-    if (window.confirm(`Are you sure you want to delete this photo from the gallery?`)) {
-      try {
-        await deletePhoto(photo.id, photo.modelId);
-        if (editingPhoto?.id === photo.id) {
-          setEditingPhoto(null);
+    openConfirmDelete({
+      title: 'Delete Photo?',
+      message: 'This will remove the photo from the gallery and delete its uploaded file from the project folder.',
+      itemName: photo.description || photo.modelName || 'Gallery Photo',
+      fileUrl: photo.url,
+      onConfirm: async () => {
+        try {
+          await deletePhoto(photo.id, photo.modelId);
+          if (editingPhoto?.id === photo.id) {
+            setEditingPhoto(null);
+          }
+        } catch (err) {
+          console.error('Failed deleting photo:', err);
         }
-      } catch (err) {
-        console.error('Failed deleting photo:', err);
-      }
-    }
+      },
+    });
   };
 
   // Count local PC photos in total
@@ -358,14 +436,43 @@ export const GalleryPage: React.FC = () => {
                 onChange={handleFileChange}
                 className="hidden"
               />
+              <input
+                type="file"
+                ref={dbFileInputRef}
+                accept="image/*"
+                multiple
+                onChange={handleUploadDbPhotos}
+                className="hidden"
+              />
 
               <button
                 type="button"
+                disabled={isUploadingLocalFiles}
                 onClick={() => fileInputRef.current?.click()}
-                className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-750 text-amber-300 border border-zinc-700 hover:border-amber-500/50 text-xs font-bold transition-all cursor-pointer"
+                className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-750 text-amber-300 border border-zinc-700 hover:border-amber-500/50 text-xs font-bold transition-all cursor-pointer disabled:opacity-60"
               >
-                <Upload className="w-4 h-4" />
-                <span>Browse File Explorer...</span>
+                {isUploadingLocalFiles ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                <span>{isUploadingLocalFiles ? 'Uploading to /uploads...' : 'Browse File Explorer...'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isUploadingDbPhotos}
+                onClick={() => dbFileInputRef.current?.click()}
+                className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+              >
+                {isUploadingDbPhotos ? <Loader2 className="w-4 h-4 animate-spin" /> : <Database className="w-4 h-4" />}
+                <span>{isUploadingDbPhotos ? 'Uploading to DB...' : 'Upload Image(s) to DB...'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setProjectFolderTarget('add')}
+                className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-750 text-cyan-300 border border-zinc-700 hover:border-cyan-500/50 text-xs font-bold transition-all cursor-pointer"
+                title="Browse or upload images stored in project /uploads folder"
+              >
+                <FolderOpen className="w-4 h-4" />
+                <span>Project Folder...</span>
               </button>
 
               <div className="flex-1 relative">
@@ -492,14 +599,24 @@ export const GalleryPage: React.FC = () => {
                     className="hidden"
                   />
 
-                  <button
-                    type="button"
-                    onClick={() => editFileInputRef.current?.click()}
-                    className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
-                  >
-                    <Upload className="w-3 h-3" />
-                    <span>Browse Local File...</span>
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setProjectFolderTarget('edit')}
+                      className="text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3 h-3" />
+                      <span>Project Folder...</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => editFileInputRef.current?.click()}
+                      className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>Browse Local File...</span>
+                    </button>
+                  </div>
                 </div>
 
                 <input
@@ -813,6 +930,32 @@ export const GalleryPage: React.FC = () => {
           )}
         </div>
       )}
+
+      <ProjectUploadsModal
+        isOpen={Boolean(projectFolderTarget)}
+        onClose={() => setProjectFolderTarget(null)}
+        mediaFilter="image"
+        multiSelect={projectFolderTarget === 'add'}
+        preferredModelName={
+          models.find(
+            (m) =>
+              m.id ===
+              (projectFolderTarget === 'edit' ? editModelId : targetModelId)
+          )?.name
+        }
+        onSelectFiles={(picked) => {
+          if (picked.length === 0) return;
+          if (projectFolderTarget === 'edit') {
+            setEditUrl(picked[0].url);
+          } else {
+            const urls = picked.map((f) => f.url);
+            setSelectedFiles([]);
+            setPreviewUrls((prev) => Array.from(new Set([...prev, ...urls])));
+            setLocalPhotoPath(urls.join(', '));
+          }
+        }}
+        title="Project Folder Photos (/uploads)"
+      />
     </div>
   );
 };

@@ -15,13 +15,15 @@ export default defineConfig(() => {
       port: 3000,
       host: '0.0.0.0',
       allowedHosts: true as const,
-      proxy: {
-        '/api': {
-          target: 'http://localhost:3000',
-          changeOrigin: true,
-          secure: false,
-        },
-      },
+      proxy: process.env.API_PROXY_TARGET
+        ? {
+            '/api': {
+              target: process.env.API_PROXY_TARGET,
+              changeOrigin: true,
+              secure: false,
+            },
+          }
+        : undefined,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},

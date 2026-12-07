@@ -22,19 +22,22 @@ import {
   Save,
   HardDrive,
   Loader2,
-  Camera
+  Camera,
+  FolderOpen
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Video } from '../types';
+import { ProjectUploadsModal } from '../components/ProjectUploadsModal';
 import { 
   resolveMediaUrl, 
   isLocalPcPath, 
   isDatabaseVideoUrl,
-  readFileAsDataUrl, 
   cleanPathOrUrl, 
   detectVideoEngine,
-  pickLocalFileViaNativeDialog,
   uploadVideoFileToPostgresDb,
+  uploadVideoFileToProjectFolder,
+  uploadImageFileToProjectFolder,
+  copyLocalFileToProjectFolderIfNeeded,
   captureVideoCoverAndDuration,
   persistCoverForVideoSource,
   resolveVideoCoverUrl,
@@ -53,7 +56,8 @@ export const VideosPage: React.FC = () => {
     isDbLoading,
     addVideosToModel,
     updateVideo,
-    deleteVideo
+    deleteVideo,
+    openConfirmDelete
   } = useApp();
 
   // Filter and Layout states
@@ -61,7 +65,7 @@ export const VideosPage: React.FC = () => {
   const [selectedResolution, setSelectedResolution] = useState<string>('all');
   const [selectedModelId, setSelectedModelId] = useState<string>('all');
   const [selectedStudioId, setSelectedStudioId] = useState<string>('all');
-  const [sortBy, setSortBy] = useState<'newest' | 'popular' | 'title' | 'duration'>('popular');
+  const [sortBy, setSortBy] = useState<'newest' | 'popular' | 'title' | 'duration'>('newest');
   const [viewLayout, setViewLayout] = useState<'grid' | 'wide' | 'compact' | 'list'>('grid');
   const [isFullscreenPage, setIsFullscreenPage] = useState<boolean>(false);
   const [showFiltersPanel, setShowFiltersPanel] = useState<boolean>(false);
@@ -104,6 +108,7 @@ export const VideosPage: React.FC = () => {
   const editVideoFileInputRef = useRef<HTMLInputElement>(null);
   const editDbVideoFileInputRef = useRef<HTMLInputElement>(null);
   const editVideoThumbnailInputRef = useRef<HTMLInputElement>(null);
+  const [projectFolderTarget, setProjectFolderTarget] = useState<'add' | 'edit' | null>(null);
 
   // Toggle browser fullscreen
   const togglePageFullscreen = () => {
@@ -119,81 +124,23 @@ export const VideosPage: React.FC = () => {
   };
 
   // Browse Local PC Video for Add Drawer
-  const handleBrowseLocalVideoForAdd = async () => {
-    try {
-      const res = await pickLocalFileViaNativeDialog({
-        type: 'video',
-        title: 'Select Video File from Local PC',
-      });
-      if (res.success && res.filePath) {
-        setNewVideoUrl(res.filePath);
-        setNewVideoType('Local PC');
-        if (!newVideoTitle.trim() && res.fileName) {
-          setNewVideoTitle(res.fileName.replace(/\.[^/.]+$/, ''));
-        }
-      } else if (!res.cancelled) {
-        newVideoFileInputRef.current?.click();
-      }
-    } catch {
-      newVideoFileInputRef.current?.click();
-    }
+  const handleBrowseLocalVideoForAdd = () => {
+    newVideoFileInputRef.current?.click();
   };
 
   // Browse Local PC Cover for Add Drawer
-  const handleBrowseLocalThumbnailForAdd = async () => {
-    try {
-      const res = await pickLocalFileViaNativeDialog({
-        type: 'image',
-        title: 'Select Video Cover Image from Local PC',
-      });
-      if (res.success && res.filePath) {
-        setNewVideoThumbnail(res.filePath);
-      } else if (!res.cancelled) {
-        newVideoThumbnailInputRef.current?.click();
-      }
-    } catch {
-      newVideoThumbnailInputRef.current?.click();
-    }
+  const handleBrowseLocalThumbnailForAdd = () => {
+    newVideoThumbnailInputRef.current?.click();
   };
 
   // Browse Local PC Video for Edit Modal
-  const handleBrowseLocalVideoForEdit = async () => {
-    try {
-      const res = await pickLocalFileViaNativeDialog({
-        type: 'video',
-        title: 'Select Video File from Local PC',
-        initialDir: editVideoUrl,
-      });
-      if (res.success && res.filePath) {
-        setEditVideoUrl(res.filePath);
-        setEditVideoType('Local PC');
-        if ((!editVideoTitle.trim() || editVideoTitle === 'Untitled Video') && res.fileName) {
-          setEditVideoTitle(res.fileName.replace(/\.[^/.]+$/, ''));
-        }
-      } else if (!res.cancelled) {
-        editVideoFileInputRef.current?.click();
-      }
-    } catch {
-      editVideoFileInputRef.current?.click();
-    }
+  const handleBrowseLocalVideoForEdit = () => {
+    editVideoFileInputRef.current?.click();
   };
 
   // Browse Local PC Cover for Edit Modal
-  const handleBrowseLocalThumbnailForEdit = async () => {
-    try {
-      const res = await pickLocalFileViaNativeDialog({
-        type: 'image',
-        title: 'Select Cover Photo from Local PC',
-        initialDir: editVideoThumbnail,
-      });
-      if (res.success && res.filePath) {
-        setEditVideoThumbnail(res.filePath);
-      } else if (!res.cancelled) {
-        editVideoThumbnailInputRef.current?.click();
-      }
-    } catch {
-      editVideoThumbnailInputRef.current?.click();
-    }
+  const handleBrowseLocalThumbnailForEdit = () => {
+    editVideoThumbnailInputRef.current?.click();
   };
 
   // Add Video file change handler
@@ -201,22 +148,23 @@ export const VideosPage: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setNewVideoUrl(dataUrl);
+      const targetModel = models.find((m) => m.id === newVideoTargetModelId);
+      const uploaded = await uploadVideoFileToProjectFolder(file, targetModel?.name);
+      setNewVideoUrl(uploaded.url);
       setNewVideoType('Local PC');
-      if (!newVideoTitle.trim()) {
-        const cleanName = file.name.replace(/\.[^/.]+$/, '');
-        setNewVideoTitle(cleanName);
+      if (uploaded.coverDataUrl) {
+        setNewVideoThumbnail(uploaded.coverDataUrl);
       }
-      const tempVid = document.createElement('video');
-      tempVid.src = URL.createObjectURL(file);
-      tempVid.onloadedmetadata = () => {
-        const mins = Math.floor(tempVid.duration / 60);
-        const secs = Math.floor(tempVid.duration % 60);
-        setNewVideoDuration(`${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`);
-      };
+      if (uploaded.duration) {
+        setNewVideoDuration(uploaded.duration);
+      }
+      if (!newVideoTitle.trim()) {
+        setNewVideoTitle(file.name.replace(/\.[^/.]+$/, ''));
+      }
     } catch (err) {
-      console.error('Failed reading video file:', err);
+      console.error('Failed uploading video file to project folder:', err);
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -224,10 +172,13 @@ export const VideosPage: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setNewVideoThumbnail(dataUrl);
+      const targetModel = models.find((m) => m.id === newVideoTargetModelId);
+      const uploadedUrl = await uploadImageFileToProjectFolder(file, targetModel?.name);
+      setNewVideoThumbnail(uploadedUrl);
     } catch (err) {
-      console.error('Failed reading thumbnail file:', err);
+      console.error('Failed uploading thumbnail file:', err);
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -259,19 +210,20 @@ export const VideosPage: React.FC = () => {
     }
   };
 
-  // Capture cover frame from current Add video URL
+  // Capture cover frame & title from current Add video URL
   const handleCaptureNewCoverFromVideo = async () => {
     const cleanUrl = cleanPathOrUrl(newVideoUrl);
     if (!cleanUrl) return;
     setIsCapturingNewCover(true);
     try {
-      const { coverDataUrl, duration } = await captureVideoCoverAndDuration(cleanUrl);
+      const { coverDataUrl, duration, title } = await captureVideoCoverAndDuration(cleanUrl, newVideoType);
       if (duration) setNewVideoDuration(duration);
+      if (title && (!newVideoTitle.trim() || newVideoTitle === 'Untitled Video Release')) {
+        setNewVideoTitle(title);
+      }
       if (coverDataUrl) {
         const finalCover = await persistCoverForVideoSource(cleanUrl, coverDataUrl, duration);
         setNewVideoThumbnail(finalCover);
-      } else {
-        alert('Could not decode a video frame from this source in the browser.');
       }
     } finally {
       setIsCapturingNewCover(false);
@@ -292,18 +244,26 @@ export const VideosPage: React.FC = () => {
       const cleanUrl = cleanPathOrUrl(newVideoUrl);
       const cleanThumbnail = cleanPathOrUrl(newVideoThumbnail);
       const isDb = isDatabaseVideoUrl(cleanUrl) || newVideoType === 'Database';
-      const isLocal = !isDb && isLocalPcPath(cleanUrl);
+      const isLocal = !isDb && (newVideoType === 'Local PC' || isLocalPcPath(cleanUrl));
       const resolvedEngine = isDb
         ? 'Database'
         : isLocal
         ? 'Local PC'
         : newVideoType || detectVideoEngine(null, cleanUrl);
 
+      const finalVideoUrl =
+        resolvedEngine === 'Local PC'
+          ? await copyLocalFileToProjectFolderIfNeeded(cleanUrl, 'video', targetModel.name)
+          : cleanUrl;
+      const finalThumbUrl = cleanThumbnail
+        ? await copyLocalFileToProjectFolderIfNeeded(cleanThumbnail, 'image', targetModel.name)
+        : '';
+
       await addVideosToModel(targetModel.id, [
         {
           title: newVideoTitle.trim() || 'Untitled Video Release',
-          url: cleanUrl,
-          thumbnailUrl: cleanThumbnail || (isDb && cleanUrl ? `${cleanUrl}/cover` : targetModel.avatarUrl),
+          url: finalVideoUrl,
+          thumbnailUrl: finalThumbUrl || (isDb && finalVideoUrl ? `${finalVideoUrl}/cover` : targetModel.avatarUrl),
           videoType: resolvedEngine,
           code: newVideoCode.trim() || `VID-${Math.floor(100 + Math.random() * 900)}`,
           duration: newVideoDuration.trim() || '15:00',
@@ -355,22 +315,23 @@ export const VideosPage: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setEditVideoUrl(dataUrl);
+      const targetModel = models.find((m) => m.id === editVideoModelId);
+      const uploaded = await uploadVideoFileToProjectFolder(file, targetModel?.name);
+      setEditVideoUrl(uploaded.url);
       setEditVideoType('Local PC');
-      if (!editVideoTitle.trim()) {
-        const cleanName = file.name.replace(/\.[^/.]+$/, '');
-        setEditVideoTitle(cleanName);
+      if (uploaded.coverDataUrl) {
+        setEditVideoThumbnail(uploaded.coverDataUrl);
       }
-      const tempVid = document.createElement('video');
-      tempVid.src = URL.createObjectURL(file);
-      tempVid.onloadedmetadata = () => {
-        const mins = Math.floor(tempVid.duration / 60);
-        const secs = Math.floor(tempVid.duration % 60);
-        setEditVideoDuration(`${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`);
-      };
+      if (uploaded.duration) {
+        setEditVideoDuration(uploaded.duration);
+      }
+      if (!editVideoTitle.trim()) {
+        setEditVideoTitle(file.name.replace(/\.[^/.]+$/, ''));
+      }
     } catch (err) {
-      console.error('Failed reading edit video file:', err);
+      console.error('Failed uploading edit video file to project folder:', err);
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -402,19 +363,20 @@ export const VideosPage: React.FC = () => {
     }
   };
 
-  // Capture cover frame from current Edit video URL
+  // Capture cover frame & title from current Edit video URL
   const handleCaptureEditCoverFromVideo = async () => {
     const cleanUrl = cleanPathOrUrl(editVideoUrl);
     if (!cleanUrl) return;
     setIsCapturingEditCover(true);
     try {
-      const { coverDataUrl, duration } = await captureVideoCoverAndDuration(cleanUrl);
+      const { coverDataUrl, duration, title } = await captureVideoCoverAndDuration(cleanUrl, editVideoType);
       if (duration) setEditVideoDuration(duration);
+      if (title && (!editVideoTitle.trim() || editVideoTitle === 'Untitled Video')) {
+        setEditVideoTitle(title);
+      }
       if (coverDataUrl) {
         const finalCover = await persistCoverForVideoSource(cleanUrl, coverDataUrl, duration);
         setEditVideoThumbnail(finalCover);
-      } else {
-        alert('Could not decode a video frame from this source in the browser.');
       }
     } finally {
       setIsCapturingEditCover(false);
@@ -425,10 +387,13 @@ export const VideosPage: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setEditVideoThumbnail(dataUrl);
+      const targetModel = models.find((m) => m.id === editVideoModelId);
+      const uploadedUrl = await uploadImageFileToProjectFolder(file, targetModel?.name);
+      setEditVideoThumbnail(uploadedUrl);
     } catch (err) {
-      console.error('Failed reading edit thumbnail file:', err);
+      console.error('Failed uploading edit thumbnail file:', err);
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -440,17 +405,26 @@ export const VideosPage: React.FC = () => {
       const cleanUrl = cleanPathOrUrl(editVideoUrl);
       const cleanThumbnail = cleanPathOrUrl(editVideoThumbnail);
       const isDb = isDatabaseVideoUrl(cleanUrl) || editVideoType === 'Database';
-      const isLocal = !isDb && isLocalPcPath(cleanUrl);
+      const isLocal = !isDb && (editVideoType === 'Local PC' || isLocalPcPath(cleanUrl));
       const resolvedEngine = isDb
         ? 'Database'
         : isLocal
         ? 'Local PC'
         : editVideoType || detectVideoEngine(null, cleanUrl);
+      const targetModel = models.find((m) => m.id === (editVideoModelId || editingVideo.modelId));
+
+      const finalVideoUrl =
+        resolvedEngine === 'Local PC'
+          ? await copyLocalFileToProjectFolderIfNeeded(cleanUrl, 'video', targetModel?.name)
+          : cleanUrl;
+      const finalThumbUrl = cleanThumbnail
+        ? await copyLocalFileToProjectFolderIfNeeded(cleanThumbnail, 'image', targetModel?.name)
+        : '';
 
       await updateVideo(editingVideo.id, editingVideo.modelId, {
         title: editVideoTitle.trim() || 'Untitled Video',
-        url: cleanUrl,
-        thumbnailUrl: cleanThumbnail || (isDb && cleanUrl ? `${cleanUrl}/cover` : undefined),
+        url: finalVideoUrl,
+        thumbnailUrl: finalThumbUrl || (isDb && finalVideoUrl ? `${finalVideoUrl}/cover` : undefined),
         videoType: resolvedEngine,
         code: editVideoCode.trim() || undefined,
         duration: editVideoDuration.trim() || '15:00',
@@ -505,6 +479,9 @@ export const VideosPage: React.FC = () => {
     // Sorting
     result.sort((a, b) => {
       if (sortBy === 'newest') {
+        const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        if (timeA !== timeB) return timeB - timeA;
         return (b.year || 0) - (a.year || 0);
       }
       if (sortBy === 'popular') {
@@ -708,35 +685,48 @@ export const VideosPage: React.FC = () => {
                     accept="video/*"
                     className="hidden"
                   />
-                  <button
-                    type="button"
-                    disabled={isUploadingNewDbVideo}
-                    onClick={() =>
-                      newVideoType === 'Database'
-                        ? newDbVideoFileInputRef.current?.click()
-                        : handleBrowseLocalVideoForAdd()
-                    }
-                    className={`text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                      newVideoType === 'Database'
-                        ? 'text-emerald-400 hover:text-emerald-300'
-                        : 'text-amber-400 hover:text-amber-300'
-                    }`}
-                  >
-                    {isUploadingNewDbVideo ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : newVideoType === 'Database' ? (
-                      <Database className="w-3.5 h-3.5" />
-                    ) : (
-                      <Upload className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {isUploadingNewDbVideo
-                        ? 'Uploading to DB...'
-                        : newVideoType === 'Database'
-                        ? 'Upload Video to DB...'
-                        : 'Browse Local PC Video...'}
-                    </span>
-                  </button>
+                  {(newVideoType === 'Local PC' || newVideoType === 'Database') && (
+                    <button
+                      type="button"
+                      onClick={() => setProjectFolderTarget('add')}
+                      className="text-xs font-semibold text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
+                      title="Browse or upload videos in the project /uploads folder"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>Project Folder...</span>
+                    </button>
+                  )}
+                  {(newVideoType === 'Local PC' || newVideoType === 'Database') && (
+                    <button
+                      type="button"
+                      disabled={isUploadingNewDbVideo}
+                      onClick={() =>
+                        newVideoType === 'Database'
+                          ? newDbVideoFileInputRef.current?.click()
+                          : handleBrowseLocalVideoForAdd()
+                      }
+                      className={`text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                        newVideoType === 'Database'
+                          ? 'text-emerald-400 hover:text-emerald-300'
+                          : 'text-amber-400 hover:text-amber-300'
+                      }`}
+                    >
+                      {isUploadingNewDbVideo ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : newVideoType === 'Database' ? (
+                        <Database className="w-3.5 h-3.5" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isUploadingNewDbVideo
+                          ? 'Uploading to DB...'
+                          : newVideoType === 'Database'
+                          ? 'Upload Video to DB...'
+                          : 'Browse Local PC Video...'}
+                      </span>
+                    </button>
+                  )}
                   {newVideoType !== 'Database' && (
                     <button
                       type="button"
@@ -806,10 +796,10 @@ export const VideosPage: React.FC = () => {
                       disabled={isCapturingNewCover}
                       onClick={handleCaptureNewCoverFromVideo}
                       className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      title="Extract cover image directly from the video"
+                      title="Get cover, title & duration from this video type"
                     >
                       {isCapturingNewCover ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
-                      <span>From Video</span>
+                      <span>{isCapturingNewCover ? 'Extracting...' : 'Get Cover & Title'}</span>
                     </button>
                   )}
                   <button
@@ -1040,35 +1030,48 @@ export const VideosPage: React.FC = () => {
                       className="hidden"
                     />
 
-                    <button
-                      type="button"
-                      disabled={isUploadingEditDbVideo}
-                      onClick={() =>
-                        editVideoType === 'Database'
-                          ? editDbVideoFileInputRef.current?.click()
-                          : handleBrowseLocalVideoForEdit()
-                      }
-                      className={`text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                        editVideoType === 'Database'
-                          ? 'text-emerald-400 hover:text-emerald-300'
-                          : 'text-amber-400 hover:text-amber-300'
-                      }`}
-                    >
-                      {isUploadingEditDbVideo ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : editVideoType === 'Database' ? (
-                        <Database className="w-3 h-3" />
-                      ) : (
-                        <Upload className="w-3 h-3" />
-                      )}
-                      <span>
-                        {isUploadingEditDbVideo
-                          ? 'Uploading to DB...'
-                          : editVideoType === 'Database'
-                          ? 'Upload Video to DB...'
-                          : 'Browse Local PC Video...'}
-                      </span>
-                    </button>
+                    {(editVideoType === 'Local PC' || editVideoType === 'Database') && (
+                      <button
+                        type="button"
+                        onClick={() => setProjectFolderTarget('edit')}
+                        className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
+                        title="Browse or upload videos in the project /uploads folder"
+                      >
+                        <FolderOpen className="w-3 h-3" />
+                        <span>Project Folder...</span>
+                      </button>
+                    )}
+                    {(editVideoType === 'Local PC' || editVideoType === 'Database') && (
+                      <button
+                        type="button"
+                        disabled={isUploadingEditDbVideo}
+                        onClick={() =>
+                          editVideoType === 'Database'
+                            ? editDbVideoFileInputRef.current?.click()
+                            : handleBrowseLocalVideoForEdit()
+                        }
+                        className={`text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                          editVideoType === 'Database'
+                            ? 'text-emerald-400 hover:text-emerald-300'
+                            : 'text-amber-400 hover:text-amber-300'
+                        }`}
+                      >
+                        {isUploadingEditDbVideo ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : editVideoType === 'Database' ? (
+                          <Database className="w-3 h-3" />
+                        ) : (
+                          <Upload className="w-3 h-3" />
+                        )}
+                        <span>
+                          {isUploadingEditDbVideo
+                            ? 'Uploading to DB...'
+                            : editVideoType === 'Database'
+                            ? 'Upload Video to DB...'
+                            : 'Browse Local PC Video...'}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1118,10 +1121,10 @@ export const VideosPage: React.FC = () => {
                         disabled={isCapturingEditCover}
                         onClick={handleCaptureEditCoverFromVideo}
                         className="text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        title="Capture thumbnail directly from video frame"
+                        title="Get cover, title & duration from this video type"
                       >
                         {isCapturingEditCover ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
-                        <span>Use Video Frame</span>
+                        <span>{isCapturingEditCover ? 'Extracting...' : 'Get Cover & Title'}</span>
                       </button>
                     )}
 
@@ -1278,10 +1281,17 @@ export const VideosPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  if (window.confirm('Delete this video release from catalog?')) {
-                    deleteVideo(editingVideo.id, editingVideo.modelId);
-                    setEditingVideo(null);
-                  }
+                  const targetVideo = editingVideo;
+                  openConfirmDelete({
+                    title: 'Delete Video?',
+                    message: 'This will remove the video release from the catalog and delete its uploaded file from the project folder.',
+                    itemName: targetVideo.title,
+                    fileUrl: targetVideo.url,
+                    onConfirm: async () => {
+                      await deleteVideo(targetVideo.id, targetVideo.modelId);
+                      setEditingVideo(null);
+                    },
+                  });
                 }}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-400 hover:text-white text-xs font-bold transition-all cursor-pointer"
               >
@@ -1531,7 +1541,16 @@ export const VideosPage: React.FC = () => {
                         <Edit3 className="w-3 h-3" />
                       </button>
                       <button
-                        onClick={(e) => { e.stopPropagation(); if (window.confirm(`Delete "${video.title}"?`)) deleteVideo(video.id, video.modelId); }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openConfirmDelete({
+                            title: 'Delete Video?',
+                            message: 'This will remove the video from the catalog and delete its uploaded file from the project folder.',
+                            itemName: video.title,
+                            fileUrl: video.url,
+                            onConfirm: () => deleteVideo(video.id, video.modelId),
+                          });
+                        }}
                         className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-rose-600 border border-zinc-700/80 text-zinc-300 hover:text-white shadow-md opacity-0 group-hover:opacity-100 transition-all"
                         title="Delete Video"
                       >
@@ -1643,7 +1662,16 @@ export const VideosPage: React.FC = () => {
                       <Edit3 className="w-2.5 h-2.5" />
                     </button>
                     <button
-                      onClick={(e) => { e.stopPropagation(); if (window.confirm(`Delete "${video.title}"?`)) deleteVideo(video.id, video.modelId); }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openConfirmDelete({
+                          title: 'Delete Video?',
+                          message: 'This will remove the video from the catalog and delete its uploaded file from the project folder.',
+                          itemName: video.title,
+                          fileUrl: video.url,
+                          onConfirm: () => deleteVideo(video.id, video.modelId),
+                        });
+                      }}
                       className="p-1 rounded bg-zinc-950/90 hover:bg-rose-600 border border-zinc-700/60 text-zinc-300 hover:text-white shadow-sm transition-all"
                     >
                       <Trash2 className="w-2.5 h-2.5" />
@@ -1730,9 +1758,13 @@ export const VideosPage: React.FC = () => {
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (window.confirm(`Delete video "${video.title}"?`)) {
-                            deleteVideo(video.id, video.modelId);
-                          }
+                          openConfirmDelete({
+                            title: 'Delete Video?',
+                            message: 'This will remove the video from the catalog and delete its uploaded file from the project folder.',
+                            itemName: video.title,
+                            fileUrl: video.url,
+                            onConfirm: () => deleteVideo(video.id, video.modelId),
+                          });
                         }}
                         className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-rose-600 text-zinc-300 hover:text-white border border-zinc-700/80 shadow-md cursor-pointer transition-all"
                         title="Delete Video"
@@ -1904,9 +1936,13 @@ export const VideosPage: React.FC = () => {
                     </button>
                     <button
                       onClick={() => {
-                        if (window.confirm(`Delete video "${video.title}"?`)) {
-                          deleteVideo(video.id, video.modelId);
-                        }
+                        openConfirmDelete({
+                          title: 'Delete Video?',
+                          message: 'This will remove the video from the catalog and delete its uploaded file from the project folder.',
+                          itemName: video.title,
+                          fileUrl: video.url,
+                          onConfirm: () => deleteVideo(video.id, video.modelId),
+                        });
                       }}
                       className="p-2 rounded-xl bg-zinc-800 hover:bg-rose-600 text-zinc-400 hover:text-white font-bold text-xs transition-all cursor-pointer"
                       title="Delete Video"
@@ -1946,6 +1982,35 @@ export const VideosPage: React.FC = () => {
           </button>
         </div>
       )}
+
+      <ProjectUploadsModal
+        isOpen={Boolean(projectFolderTarget)}
+        onClose={() => setProjectFolderTarget(null)}
+        mediaFilter="video"
+        multiSelect={false}
+        preferredModelName={
+          models.find(
+            (m) =>
+              m.id ===
+              (projectFolderTarget === 'edit' ? editVideoModelId : newVideoTargetModelId)
+          )?.name
+        }
+        onSelectFiles={(picked) => {
+          const first = picked[0];
+          if (!first) return;
+          const cleanName = first.name.replace(/^\d+-/, '').replace(/\.[^/.]+$/, '');
+          if (projectFolderTarget === 'edit') {
+            setEditVideoUrl(first.url);
+            setEditVideoType('Local PC');
+            if (!editVideoTitle.trim()) setEditVideoTitle(cleanName);
+          } else {
+            setNewVideoUrl(first.url);
+            setNewVideoType('Local PC');
+            if (!newVideoTitle.trim()) setNewVideoTitle(cleanName);
+          }
+        }}
+        title="Project Folder Videos (/uploads)"
+      />
     </div>
   );
 };

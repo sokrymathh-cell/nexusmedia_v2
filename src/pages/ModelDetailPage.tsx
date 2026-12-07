@@ -27,7 +27,10 @@ import {
   HardDrive,
   Maximize2,
   Database,
-  Camera
+  Camera,
+  FolderOpen,
+  Shield,
+  Star
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -36,17 +39,21 @@ import {
   resolveMediaUrl,
   isLocalPcPath,
   isDatabaseVideoUrl,
-  readFileAsDataUrl,
   cleanPathOrUrl,
   detectVideoEngine,
-  pickLocalFileViaNativeDialog,
   uploadVideoFileToPostgresDb,
+  uploadVideoFileToProjectFolder,
+  uploadImageFileToProjectFolder,
+  uploadImageFileToPostgresDb,
+  copyLocalFileToProjectFolderIfNeeded,
   captureVideoCoverAndDuration,
   persistCoverForVideoSource,
-  resolveVideoCoverUrl
+  resolveVideoCoverUrl,
+  ProjectUploadFile
 } from '../utils/helpers';
 import { VideoCard } from '../components/VideoCard';
 import { ModelSocialLinksBar } from '../components/ModelSocialLinksBar';
+import { ProjectUploadsModal } from '../components/ProjectUploadsModal';
 import { Photo, Video } from '../types';
 import { CountryFlag } from '../components/CountryFlag';
 
@@ -83,10 +90,15 @@ export const ModelDetailPage: React.FC = () => {
     updatePhoto,
     deletePhoto,
     deleteVideo,
+    openConfirmDelete,
     blurMode,
     addPhotosToModel,
     addVideosToModel,
     updateVideo,
+    toggleModelVault,
+    toggleModelFavorite,
+    vaultUnlocked,
+    openVaultModal,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'home' | 'videos' | 'photos' | 'socials'>('home');
@@ -98,9 +110,21 @@ export const ModelDetailPage: React.FC = () => {
   ]);
   const [showAddPhotoInput, setShowAddPhotoInput] = useState(false);
   const [isSubmittingPhoto, setIsSubmittingPhoto] = useState(false);
+  const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
+  const [isBatchUploadingDbPhotos, setIsBatchUploadingDbPhotos] = useState(false);
+  const [uploadingPhotoRowId, setUploadingPhotoRowId] = useState<string | null>(null);
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   const photoFileInputRef = useRef<HTMLInputElement>(null);
+  const dbPhotoFileInputRef = useRef<HTMLInputElement>(null);
   const singleRowFileInputRef = useRef<HTMLInputElement>(null);
+  const singleRowDbFileInputRef = useRef<HTMLInputElement>(null);
   const activeBrowseRowIdRef = useRef<string | null>(null);
+
+  // Project Uploads Browser Modal State
+  const [projectPickerModal, setProjectPickerModal] = useState<{
+    target: 'photos-batch' | 'photo-row' | 'photo-edit' | 'videos-batch' | 'video-row';
+    rowId?: string;
+  } | null>(null);
 
   // Edit Photo Modal State
   const [editingPhoto, setEditingPhoto] = useState<Photo | null>(null);
@@ -110,6 +134,7 @@ export const ModelDetailPage: React.FC = () => {
   const [editPhotoAspectRatio, setEditPhotoAspectRatio] = useState<'portrait' | 'landscape' | 'square'>('portrait');
   const [editPhotoLikes, setEditPhotoLikes] = useState<number>(0);
   const [isSavingEditPhoto, setIsSavingEditPhoto] = useState(false);
+  const [isUploadingEditPhoto, setIsUploadingEditPhoto] = useState(false);
   const [copiedPhotoId, setCopiedPhotoId] = useState<string | null>(null);
   const editPhotoFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -203,111 +228,193 @@ export const ModelDetailPage: React.FC = () => {
     setPhotoRows(prev => prev.map(r => r.id === id ? { ...r, [field]: value } : r));
   };
 
-  const handleBrowseLocalPhotoForAdd = async () => {
-    try {
-      const res = await pickLocalFileViaNativeDialog({
-        type: 'image',
-        title: 'Select Photo from Local PC',
-      });
-      if (res.success && res.filePath) {
-        const filePath = res.filePath;
-        setPhotoRows(prev => {
-          const emptyIdx = prev.findIndex(r => !r.url.trim());
-          if (emptyIdx !== -1) {
-            const updated = [...prev];
-            updated[emptyIdx] = { ...updated[emptyIdx], url: filePath };
-            return updated;
-          }
-          return [
-            ...prev,
-            { id: `${Date.now()}-${Math.random()}`, url: filePath, description: '' }
-          ];
-        });
-      } else if (!res.cancelled) {
-        photoFileInputRef.current?.click();
-      }
-    } catch {
-      photoFileInputRef.current?.click();
-    }
+  const handleBrowseLocalPhotoForAdd = () => {
+    setPhotoUploadError(null);
+    photoFileInputRef.current?.click();
   };
 
-  const handleBrowseSingleRowFile = async (rowId: string) => {
+  const handleBrowseSingleRowFile = (rowId: string) => {
+    setPhotoUploadError(null);
     activeBrowseRowIdRef.current = rowId;
-    try {
-      const res = await pickLocalFileViaNativeDialog({
-        type: 'image',
-        title: 'Select Photo from Local PC',
-      });
-      if (res.success && res.filePath) {
-        handlePhotoRowChange(rowId, 'url', res.filePath);
-      } else if (!res.cancelled) {
-        singleRowFileInputRef.current?.click();
-      }
-    } catch {
-      singleRowFileInputRef.current?.click();
-    }
+    singleRowFileInputRef.current?.click();
   };
 
   const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files: File[] = Array.from(e.target.files || []);
     if (files.length === 0) return;
+
+    setIsUploadingPhotos(true);
+    setPhotoUploadError(null);
     try {
-      const previews = await Promise.all(files.map((f: File) => readFileAsDataUrl(f)));
-      
+      const uploadedRows: QuickPhotoRow[] = [];
+      for (let idx = 0; idx < files.length; idx++) {
+        const file = files[idx];
+        const uploadedUrl = await uploadImageFileToProjectFolder(file, model?.name);
+        uploadedRows.push({
+          id: `${Date.now()}-${idx}-${Math.random()}`,
+          url: uploadedUrl,
+          description: file.name ? file.name.replace(/\.[^/.]+$/, '') : '',
+        });
+      }
+
       setPhotoRows(prev => {
         const existingNonEmpty = prev.filter(r => r.url.trim() !== '');
-        const newRows = previews.map((url, idx) => ({
-          id: `${Date.now()}-${idx}-${Math.random()}`,
-          url,
-          description: files[idx]?.name ? files[idx].name.replace(/\.[^/.]+$/, '') : ''
-        }));
-        return existingNonEmpty.length > 0 ? [...existingNonEmpty, ...newRows] : newRows;
+        return existingNonEmpty.length > 0 ? [...existingNonEmpty, ...uploadedRows] : uploadedRows;
       });
-    } catch (err) {
-      console.error('Failed reading photo file(s):', err);
+    } catch (err: any) {
+      console.error('Failed uploading photo file(s):', err);
+      setPhotoUploadError(err?.message || 'Failed uploading image(s) to project folder.');
     } finally {
+      setIsUploadingPhotos(false);
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleBrowseDbPhotoBatch = () => {
+    setPhotoUploadError(null);
+    dbPhotoFileInputRef.current?.click();
+  };
+
+  const handleDbPhotoBatchFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files: File[] = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    setIsBatchUploadingDbPhotos(true);
+    setPhotoUploadError(null);
+    try {
+      const uploadedRows: QuickPhotoRow[] = [];
+      for (let idx = 0; idx < files.length; idx++) {
+        const file = files[idx];
+        const uploaded = await uploadImageFileToPostgresDb(file);
+        const cleanDesc = file.name ? file.name.replace(/\.[^/.]+$/, '') : '';
+        uploadedRows.push({
+          id: `${Date.now()}-${idx}-${Math.random()}`,
+          url: uploaded.url,
+          description: cleanDesc,
+        });
+      }
+
+      setPhotoRows(prev => {
+        const existingNonEmpty = prev.filter(r => r.url.trim() !== '');
+        return existingNonEmpty.length > 0 ? [...existingNonEmpty, ...uploadedRows] : uploadedRows;
+      });
+    } catch (err: any) {
+      console.error('Failed uploading photo(s) to PostgreSQL:', err);
+      setPhotoUploadError(err?.message || 'Failed to upload image file to PostgreSQL database.');
+    } finally {
+      setIsBatchUploadingDbPhotos(false);
       if (e.target) e.target.value = '';
     }
   };
 
   const handleSingleRowFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !activeBrowseRowIdRef.current) return;
+    const files: File[] = Array.from(e.target.files || []);
+    const targetRowId = activeBrowseRowIdRef.current;
+    if (files.length === 0 || !targetRowId) return;
+
+    setUploadingPhotoRowId(targetRowId);
+    setPhotoUploadError(null);
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      handlePhotoRowChange(activeBrowseRowIdRef.current, 'url', dataUrl);
-    } catch (err) {
-      console.error('Failed reading single row photo file:', err);
+      const uploadedItems: { url: string; description: string }[] = [];
+      for (let idx = 0; idx < files.length; idx++) {
+        const file = files[idx];
+        const uploadedUrl = await uploadImageFileToProjectFolder(file, model?.name);
+        uploadedItems.push({
+          url: uploadedUrl,
+          description: file.name ? file.name.replace(/\.[^/.]+$/, '') : '',
+        });
+      }
+
+      setPhotoRows(prev => {
+        const first = uploadedItems[0];
+        const rest = uploadedItems.slice(1).map((item, idx) => ({
+          id: `${Date.now()}-${idx}-${Math.random()}`,
+          url: item.url,
+          description: item.description,
+        }));
+
+        const updated = prev.map(r => {
+          if (r.id !== targetRowId) return r;
+          return {
+            ...r,
+            url: first.url,
+            description: r.description.trim() ? r.description : first.description,
+          };
+        });
+
+        return rest.length > 0 ? [...updated, ...rest] : updated;
+      });
+    } catch (err: any) {
+      console.error('Failed uploading single row photo file:', err);
+      setPhotoUploadError(err?.message || 'Failed uploading image to project folder.');
     } finally {
+      setUploadingPhotoRowId(null);
       if (e.target) e.target.value = '';
     }
   };
 
-  const handleBrowseLocalPhotoForEdit = async () => {
+  const handleSingleRowDbFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files: File[] = Array.from(e.target.files || []);
+    const targetRowId = activeBrowseRowIdRef.current;
+    if (files.length === 0 || !targetRowId) return;
+
+    setUploadingPhotoRowId(targetRowId);
+    setPhotoUploadError(null);
     try {
-      const res = await pickLocalFileViaNativeDialog({
-        type: 'image',
-        title: 'Select Photo from Local PC',
-        initialDir: editPhotoUrl,
-      });
-      if (res.success && res.filePath) {
-        setEditPhotoUrl(res.filePath);
-      } else if (!res.cancelled) {
-        editPhotoFileInputRef.current?.click();
+      const uploadedItems: { url: string; description: string }[] = [];
+      for (let idx = 0; idx < files.length; idx++) {
+        const file = files[idx];
+        const uploaded = await uploadImageFileToPostgresDb(file);
+        uploadedItems.push({
+          url: uploaded.url,
+          description: file.name ? file.name.replace(/\.[^/.]+$/, '') : '',
+        });
       }
-    } catch {
-      editPhotoFileInputRef.current?.click();
+
+      setPhotoRows(prev => {
+        const first = uploadedItems[0];
+        const rest = uploadedItems.slice(1).map((item, idx) => ({
+          id: `${Date.now()}-${idx}-${Math.random()}`,
+          url: item.url,
+          description: item.description,
+        }));
+
+        const updated = prev.map(r => {
+          if (r.id !== targetRowId) return r;
+          return {
+            ...r,
+            url: first.url,
+            description: r.description.trim() ? r.description : first.description,
+          };
+        });
+
+        return rest.length > 0 ? [...updated, ...rest] : updated;
+      });
+    } catch (err: any) {
+      console.error('Failed uploading single row photo file to PostgreSQL:', err);
+      setPhotoUploadError(err?.message || 'Failed uploading image to PostgreSQL database.');
+    } finally {
+      setUploadingPhotoRowId(null);
+      if (e.target) e.target.value = '';
     }
+  };
+
+  const handleBrowseLocalPhotoForEdit = () => {
+    editPhotoFileInputRef.current?.click();
   };
 
   const handleEditPhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setIsUploadingEditPhoto(true);
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setEditPhotoUrl(dataUrl);
+      const uploadedUrl = await uploadImageFileToProjectFolder(file, model?.name);
+      setEditPhotoUrl(uploadedUrl);
     } catch (err) {
-      console.error('Failed reading edit photo file:', err);
+      console.error('Failed uploading edit photo file:', err);
+    } finally {
+      setIsUploadingEditPhoto(false);
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -411,49 +518,8 @@ export const ModelDetailPage: React.FC = () => {
     }
   };
 
-  const handleBrowseLocalVideoForAdd = async () => {
-    try {
-      const res = await pickLocalFileViaNativeDialog({
-        type: 'video',
-        title: 'Select Video File from Local PC',
-      });
-      if (res.success && res.filePath) {
-        const filePath = res.filePath;
-        const cleanTitle = res.fileName ? res.fileName.replace(/\.[^/.]+$/, '') : 'Untitled Video Release';
-        setVideoRows(prev => {
-          const emptyIdx = prev.findIndex(r => !r.url.trim() && !r.title.trim());
-          if (emptyIdx !== -1) {
-            const updated = [...prev];
-            updated[emptyIdx] = {
-              ...updated[emptyIdx],
-              url: filePath,
-              title: updated[emptyIdx].title.trim() || cleanTitle,
-              videoType: 'Local PC',
-            };
-            return updated;
-          }
-          return [
-            ...prev,
-            {
-              id: `${Date.now()}-${Math.random()}`,
-              title: cleanTitle,
-              url: filePath,
-              thumbnailUrl: '',
-              videoType: 'Local PC',
-              code: `VID-${Math.floor(100 + Math.random() * 900)}`,
-              duration: '15:00',
-              year: new Date().getFullYear(),
-              resolution: '4K Ultra HD',
-              description: '',
-            }
-          ];
-        });
-      } else if (!res.cancelled) {
-        videoFileInputRef.current?.click();
-      }
-    } catch {
-      videoFileInputRef.current?.click();
-    }
+  const handleBrowseLocalVideoForAdd = () => {
+    videoFileInputRef.current?.click();
   };
 
   const handleVideoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -462,16 +528,16 @@ export const ModelDetailPage: React.FC = () => {
 
     try {
       const newEntries = await Promise.all(files.map(async (file, idx) => {
-        const dataUrl = await readFileAsDataUrl(file);
+        const uploaded = await uploadVideoFileToProjectFolder(file, model?.name);
         const cleanTitle = file.name.replace(/\.[^/.]+$/, '');
         return {
           id: `${Date.now()}-${idx}-${Math.random()}`,
           title: cleanTitle,
-          url: dataUrl,
-          thumbnailUrl: '',
+          url: uploaded.url,
+          thumbnailUrl: uploaded.coverDataUrl || '',
           videoType: 'Local PC',
           code: `VID-${Math.floor(100 + Math.random() * 900)}`,
-          duration: '15:00',
+          duration: uploaded.duration || '15:00',
           year: new Date().getFullYear(),
           resolution: '4K Ultra HD',
           description: '',
@@ -483,13 +549,13 @@ export const ModelDetailPage: React.FC = () => {
         return existingNonEmpty.length > 0 ? [...existingNonEmpty, ...newEntries] : newEntries;
       });
     } catch (err) {
-      console.error('Failed reading video file(s):', err);
+      console.error('Failed uploading video file(s):', err);
     } finally {
       if (e.target) e.target.value = '';
     }
   };
 
-  const handleBrowseSingleRowVideo = async (rowId: string) => {
+  const handleBrowseSingleRowVideo = (rowId: string) => {
     activeBrowseVideoRowIdRef.current = rowId;
     const targetRow = videoRows.find(r => r.id === rowId);
     if (targetRow?.videoType === 'Database') {
@@ -498,28 +564,7 @@ export const ModelDetailPage: React.FC = () => {
       return;
     }
 
-    try {
-      const res = await pickLocalFileViaNativeDialog({
-        type: 'video',
-        title: 'Select Video File for Row',
-      });
-      if (res.success && res.filePath) {
-        const cleanTitle = res.fileName ? res.fileName.replace(/\.[^/.]+$/, '') : '';
-        setVideoRows(prev => prev.map(r => {
-          if (r.id !== rowId) return r;
-          return {
-            ...r,
-            url: res.filePath || '',
-            title: r.title.trim() ? r.title : cleanTitle,
-            videoType: 'Local PC',
-          };
-        }));
-      } else if (!res.cancelled) {
-        singleRowVideoFileInputRef.current?.click();
-      }
-    } catch {
-      singleRowVideoFileInputRef.current?.click();
-    }
+    singleRowVideoFileInputRef.current?.click();
   };
 
   const handleSingleRowDbVideoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -559,20 +604,24 @@ export const ModelDetailPage: React.FC = () => {
 
     setCapturingCoverRowId(rowId);
     try {
-      const { coverDataUrl, duration } = await captureVideoCoverAndDuration(row.url);
-      if (coverDataUrl) {
-        const persistedCover = await persistCoverForVideoSource(row.url, coverDataUrl, duration);
+      const { coverDataUrl, duration, title } = await captureVideoCoverAndDuration(row.url, row.videoType);
+      const persistedCover = coverDataUrl
+        ? await persistCoverForVideoSource(row.url, coverDataUrl, duration)
+        : '';
+
+      if (persistedCover || duration || title) {
         setVideoRows(prev => prev.map(r => {
           if (r.id !== rowId) return r;
           return {
             ...r,
-            thumbnailUrl: persistedCover,
+            thumbnailUrl: persistedCover || r.thumbnailUrl,
             duration: duration || r.duration,
+            title: (!r.title.trim() || r.title === 'Untitled Video') && title ? title : r.title,
           };
         }));
       }
     } catch (err) {
-      console.error('Failed capturing cover frame from video:', err);
+      console.error('Failed capturing cover frame and title from video:', err);
     } finally {
       setCapturingCoverRowId(null);
     }
@@ -583,39 +632,29 @@ export const ModelDetailPage: React.FC = () => {
     if (!file || !activeBrowseVideoRowIdRef.current) return;
     const rowId = activeBrowseVideoRowIdRef.current;
     try {
-      const dataUrl = await readFileAsDataUrl(file);
+      const uploaded = await uploadVideoFileToProjectFolder(file, model?.name);
       const cleanTitle = file.name.replace(/\.[^/.]+$/, '');
       setVideoRows(prev => prev.map(r => {
         if (r.id !== rowId) return r;
         return {
           ...r,
-          url: dataUrl,
+          url: uploaded.url,
           title: r.title.trim() ? r.title : cleanTitle,
+          thumbnailUrl: uploaded.coverDataUrl || r.thumbnailUrl,
+          duration: uploaded.duration || r.duration,
           videoType: 'Local PC',
         };
       }));
     } catch (err) {
-      console.error('Failed reading single row video file:', err);
+      console.error('Failed uploading single row video file:', err);
     } finally {
       if (e.target) e.target.value = '';
     }
   };
 
-  const handleBrowseSingleRowThumbnail = async (rowId: string) => {
+  const handleBrowseSingleRowThumbnail = (rowId: string) => {
     activeBrowseThumbnailRowIdRef.current = rowId;
-    try {
-      const res = await pickLocalFileViaNativeDialog({
-        type: 'image',
-        title: 'Select Cover Thumbnail for Video Row',
-      });
-      if (res.success && res.filePath) {
-        handleVideoRowChange(rowId, 'thumbnailUrl', res.filePath);
-      } else if (!res.cancelled) {
-        singleRowThumbnailInputRef.current?.click();
-      }
-    } catch {
-      singleRowThumbnailInputRef.current?.click();
-    }
+    singleRowThumbnailInputRef.current?.click();
   };
 
   const handleSingleRowThumbnailChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -623,10 +662,10 @@ export const ModelDetailPage: React.FC = () => {
     if (!file || !activeBrowseThumbnailRowIdRef.current) return;
     const rowId = activeBrowseThumbnailRowIdRef.current;
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      handleVideoRowChange(rowId, 'thumbnailUrl', dataUrl);
+      const uploadedUrl = await uploadImageFileToProjectFolder(file, model?.name);
+      handleVideoRowChange(rowId, 'thumbnailUrl', uploadedUrl);
     } catch (err) {
-      console.error('Failed reading single row video thumbnail file:', err);
+      console.error('Failed uploading single row video thumbnail file:', err);
     } finally {
       if (e.target) e.target.value = '';
     }
@@ -639,14 +678,14 @@ export const ModelDetailPage: React.FC = () => {
 
     setIsSubmittingPhoto(true);
     try {
-      await addPhotosToModel(
-        model.id,
-        validRows.map((r, idx) => ({
-          url: cleanPathOrUrl(r.url.trim()),
+      const preparedPhotos = await Promise.all(
+        validRows.map(async (r, idx) => ({
+          url: await copyLocalFileToProjectFolderIfNeeded(r.url.trim(), 'image', model.name),
           description: r.description.trim() || (validRows.length > 1 ? `Photo ${idx + 1}` : 'New gallery photo'),
           aspectRatio: 'portrait' as const,
         }))
       );
+      await addPhotosToModel(model.id, preparedPhotos);
       setPhotoRows([{ id: Date.now().toString(), url: '', description: '' }]);
       setShowAddPhotoInput(false);
     } catch (err) {
@@ -672,8 +711,14 @@ export const ModelDetailPage: React.FC = () => {
 
     setIsSavingEditPhoto(true);
     try {
+      const targetModel = models.find((m) => m.id === editPhotoModelId) || model;
+      const finalPhotoUrl = await copyLocalFileToProjectFolderIfNeeded(
+        editPhotoUrl.trim(),
+        'image',
+        targetModel?.name
+      );
       await updatePhoto(editingPhoto.id, editingPhoto.modelId, {
-        url: cleanPathOrUrl(editPhotoUrl.trim()),
+        url: finalPhotoUrl,
         description: editPhotoDesc.trim() || null,
         modelId: editPhotoModelId || model.id,
         aspectRatio: editPhotoAspectRatio,
@@ -719,30 +764,12 @@ export const ModelDetailPage: React.FC = () => {
     setEditVideoViews(video.views || 0);
   };
 
-  const handleBrowseLocalVideoForEdit = async () => {
+  const handleBrowseLocalVideoForEdit = () => {
     if (editVideoType === 'Database') {
       editDbVideoFileInputRef.current?.click();
       return;
     }
-
-    try {
-      const res = await pickLocalFileViaNativeDialog({
-        type: 'video',
-        title: 'Select Video File from Local PC',
-        initialDir: editVideoUrl,
-      });
-      if (res.success && res.filePath) {
-        setEditVideoUrl(res.filePath);
-        setEditVideoType('Local PC');
-        if ((!editVideoTitle.trim() || editVideoTitle === 'Untitled Video') && res.fileName) {
-          setEditVideoTitle(res.fileName.replace(/\.[^/.]+$/, ''));
-        }
-      } else if (!res.cancelled) {
-        editVideoFileInputRef.current?.click();
-      }
-    } catch {
-      editVideoFileInputRef.current?.click();
-    }
+    editVideoFileInputRef.current?.click();
   };
 
   const handleEditDbVideoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -774,56 +801,47 @@ export const ModelDetailPage: React.FC = () => {
     if (!editVideoUrl.trim()) return;
     setIsCapturingEditCover(true);
     try {
-      const { coverDataUrl, duration } = await captureVideoCoverAndDuration(editVideoUrl);
+      const { coverDataUrl, duration, title } = await captureVideoCoverAndDuration(editVideoUrl, editVideoType);
       if (coverDataUrl) {
         const persisted = await persistCoverForVideoSource(editVideoUrl, coverDataUrl, duration);
         setEditVideoThumbnail(persisted);
-        if (duration) setEditVideoDuration(duration);
+      }
+      if (duration) setEditVideoDuration(duration);
+      if (title && (!editVideoTitle.trim() || editVideoTitle === 'Untitled Video')) {
+        setEditVideoTitle(title);
       }
     } catch (err) {
-      console.error('Failed capturing cover frame:', err);
+      console.error('Failed capturing cover frame and title:', err);
     } finally {
       setIsCapturingEditCover(false);
     }
   };
 
-  const handleBrowseLocalThumbnailForEdit = async () => {
-    try {
-      const res = await pickLocalFileViaNativeDialog({
-        type: 'image',
-        title: 'Select Cover Photo from Local PC',
-        initialDir: editVideoThumbnail,
-      });
-      if (res.success && res.filePath) {
-        setEditVideoThumbnail(res.filePath);
-      } else if (!res.cancelled) {
-        editVideoThumbnailInputRef.current?.click();
-      }
-    } catch {
-      editVideoThumbnailInputRef.current?.click();
-    }
+  const handleBrowseLocalThumbnailForEdit = () => {
+    editVideoThumbnailInputRef.current?.click();
   };
 
   const handleEditVideoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setEditVideoUrl(dataUrl);
+      const uploaded = await uploadVideoFileToProjectFolder(file, model?.name);
+      setEditVideoUrl(uploaded.url);
       setEditVideoType('Local PC');
+      if (uploaded.coverDataUrl) {
+        setEditVideoThumbnail(uploaded.coverDataUrl);
+      }
+      if (uploaded.duration) {
+        setEditVideoDuration(uploaded.duration);
+      }
       if (!editVideoTitle.trim()) {
         const cleanName = file.name.replace(/\.[^/.]+$/, '');
         setEditVideoTitle(cleanName);
       }
-      const tempVid = document.createElement('video');
-      tempVid.src = URL.createObjectURL(file);
-      tempVid.onloadedmetadata = () => {
-        const mins = Math.floor(tempVid.duration / 60);
-        const secs = Math.floor(tempVid.duration % 60);
-        setEditVideoDuration(`${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`);
-      };
     } catch (err) {
-      console.error('Failed reading edit video file:', err);
+      console.error('Failed uploading edit video file:', err);
+    } finally {
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -831,10 +849,69 @@ export const ModelDetailPage: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setEditVideoThumbnail(dataUrl);
+      const uploadedUrl = await uploadImageFileToProjectFolder(file, model?.name);
+      setEditVideoThumbnail(uploadedUrl);
     } catch (err) {
-      console.error('Failed reading edit thumbnail file:', err);
+      console.error('Failed uploading edit thumbnail file:', err);
+    } finally {
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleProjectFilesSelected = (picked: ProjectUploadFile[]) => {
+    if (!projectPickerModal || picked.length === 0) return;
+    const { target, rowId } = projectPickerModal;
+
+    if (target === 'photos-batch') {
+      const newRows: QuickPhotoRow[] = picked.map((f, idx) => ({
+        id: `${Date.now()}-${idx}-${Math.random()}`,
+        url: f.url,
+        description: f.name.replace(/^\d+-/, '').replace(/\.[^/.]+$/, ''),
+      }));
+      setPhotoRows(prev => {
+        const existingNonEmpty = prev.filter(r => r.url.trim() !== '');
+        return existingNonEmpty.length > 0 ? [...existingNonEmpty, ...newRows] : newRows;
+      });
+    } else if (target === 'photo-row' && rowId) {
+      const first = picked[0];
+      const rest = picked.slice(1).map((f, idx) => ({
+        id: `${Date.now()}-${idx}-${Math.random()}`,
+        url: f.url,
+        description: f.name.replace(/^\d+-/, '').replace(/\.[^/.]+$/, ''),
+      }));
+      setPhotoRows(prev => {
+        const updated = prev.map(r =>
+          r.id === rowId
+            ? {
+                ...r,
+                url: first.url,
+                description: r.description.trim()
+                  ? r.description
+                  : first.name.replace(/^\d+-/, '').replace(/\.[^/.]+$/, ''),
+              }
+            : r
+        );
+        return rest.length > 0 ? [...updated, ...rest] : updated;
+      });
+    } else if (target === 'photo-edit') {
+      setEditPhotoUrl(picked[0].url);
+    } else if (target === 'videos-batch') {
+      const newRows: QuickVideoRow[] = picked.map((f, idx) => ({
+        id: `${Date.now()}-${idx}-${Math.random()}`,
+        title: f.name.replace(/^\d+-/, '').replace(/\.[^/.]+$/, ''),
+        url: f.url,
+        thumbnailUrl: '',
+        videoType: 'Local PC',
+        code: `VID-${Math.floor(100 + Math.random() * 900)}`,
+        duration: '15:00',
+        year: new Date().getFullYear(),
+        resolution: '4K Ultra HD',
+        description: '',
+      }));
+      setVideoRows(prev => {
+        const existingNonEmpty = prev.filter(r => r.url.trim() !== '' || r.title.trim() !== '');
+        return existingNonEmpty.length > 0 ? [...existingNonEmpty, ...newRows] : newRows;
+      });
     }
   };
 
@@ -846,13 +923,22 @@ export const ModelDetailPage: React.FC = () => {
       const cleanUrl = cleanPathOrUrl(editVideoUrl);
       const cleanThumbnail = cleanPathOrUrl(editVideoThumbnail);
       const isDb = isDatabaseVideoUrl(cleanUrl) || editVideoType === 'Database';
-      const isLocal = !isDb && isLocalPcPath(cleanUrl);
+      const isLocal = !isDb && (editVideoType === 'Local PC' || isLocalPcPath(cleanUrl));
       const resolvedEngine = isDb ? 'Database' : isLocal ? 'Local PC' : (editVideoType || detectVideoEngine(null, cleanUrl));
+      const targetModel = models.find((m) => m.id === editVideoModelId) || model;
+
+      const finalVideoUrl =
+        resolvedEngine === 'Local PC'
+          ? await copyLocalFileToProjectFolderIfNeeded(cleanUrl, 'video', targetModel?.name)
+          : cleanUrl;
+      const finalThumbUrl = cleanThumbnail
+        ? await copyLocalFileToProjectFolderIfNeeded(cleanThumbnail, 'image', targetModel?.name)
+        : '';
 
       await updateVideo(editingVideo.id, editingVideo.modelId || model.id, {
         title: editVideoTitle.trim() || 'Untitled Video',
-        url: cleanUrl,
-        thumbnailUrl: cleanThumbnail || (isDatabaseVideoUrl(cleanUrl) ? `${cleanUrl}/cover` : model.avatarUrl),
+        url: finalVideoUrl,
+        thumbnailUrl: finalThumbUrl || (isDatabaseVideoUrl(finalVideoUrl) ? `${finalVideoUrl}/cover` : model.avatarUrl),
         videoType: resolvedEngine,
         code: editVideoCode.trim() || undefined,
         duration: editVideoDuration.trim() || '15:00',
@@ -884,19 +970,26 @@ export const ModelDetailPage: React.FC = () => {
 
     setIsSubmittingVideo(true);
     try {
-      await addVideosToModel(
-        model.id,
-        validRows.map((r, idx) => {
+      const preparedVideos = await Promise.all(
+        validRows.map(async (r, idx) => {
           const cleanUrl = cleanPathOrUrl(r.url.trim());
           const cleanThumbnail = cleanPathOrUrl(r.thumbnailUrl.trim());
           const isDb = isDatabaseVideoUrl(cleanUrl) || r.videoType === 'Database';
-          const isLocal = !isDb && isLocalPcPath(cleanUrl);
+          const isLocal = !isDb && (r.videoType === 'Local PC' || isLocalPcPath(cleanUrl));
           const resolvedEngine = isDb ? 'Database' : isLocal ? 'Local PC' : (r.videoType || detectVideoEngine(null, cleanUrl));
+
+          const finalVideoUrl =
+            resolvedEngine === 'Local PC'
+              ? await copyLocalFileToProjectFolderIfNeeded(cleanUrl, 'video', model.name)
+              : cleanUrl;
+          const finalThumbUrl = cleanThumbnail
+            ? await copyLocalFileToProjectFolderIfNeeded(cleanThumbnail, 'image', model.name)
+            : '';
 
           return {
             title: r.title.trim() || `Video Release ${idx + 1}`,
-            url: cleanUrl,
-            thumbnailUrl: cleanThumbnail || (isDatabaseVideoUrl(cleanUrl) ? `${cleanUrl}/cover` : model.avatarUrl),
+            url: finalVideoUrl,
+            thumbnailUrl: finalThumbUrl || (isDatabaseVideoUrl(finalVideoUrl) ? `${finalVideoUrl}/cover` : model.avatarUrl),
             videoType: resolvedEngine,
             code: r.code.trim() || `VID-${Math.floor(100 + Math.random() * 900)}`,
             duration: r.duration.trim() || '15:00',
@@ -906,6 +999,7 @@ export const ModelDetailPage: React.FC = () => {
           };
         })
       );
+      await addVideosToModel(model.id, preparedVideos);
 
       setVideoRows([{
         id: Date.now().toString(),
@@ -986,9 +1080,13 @@ export const ModelDetailPage: React.FC = () => {
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (window.confirm('Delete photo from gallery?')) {
-                      deletePhoto(photo.id, model.id);
-                    }
+                    openConfirmDelete({
+                      title: 'Delete Photo?',
+                      message: 'This will remove the photo from the gallery and delete its uploaded file from the project folder if stored locally.',
+                      itemName: photo.description || `${model.name} Photo`,
+                      fileUrl: photo.url,
+                      onConfirm: () => deletePhoto(photo.id, model.id),
+                    });
                   }}
                   className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-rose-600 border border-zinc-700/80 hover:border-rose-500 text-zinc-300 hover:text-white transition-all shadow-md cursor-pointer"
                   title="Delete Photo"
@@ -1185,9 +1283,13 @@ export const ModelDetailPage: React.FC = () => {
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                if (window.confirm(`Delete video "${video.title}"?`)) {
-                  deleteVideo(video.id, model.id);
-                }
+                openConfirmDelete({
+                  title: 'Delete Video?',
+                  message: 'This will remove the video from the performer profile and delete its uploaded file from the project folder if stored locally.',
+                  itemName: video.title,
+                  fileUrl: video.url,
+                  onConfirm: () => deleteVideo(video.id, model.id),
+                });
               }}
               className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-rose-600 border border-zinc-700/80 hover:border-rose-500 text-zinc-300 hover:text-white transition-all shadow-md cursor-pointer"
               title="Delete Video"
@@ -1325,9 +1427,13 @@ export const ModelDetailPage: React.FC = () => {
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                if (window.confirm('Delete photo from gallery?')) {
-                  deletePhoto(photo.id, model.id);
-                }
+                openConfirmDelete({
+                  title: 'Delete Photo?',
+                  message: 'This will remove the photo from the gallery and delete its uploaded file from the project folder if stored locally.',
+                  itemName: photo.description || `${model.name} Photo`,
+                  fileUrl: photo.url,
+                  onConfirm: () => deletePhoto(photo.id, model.id),
+                });
               }}
               className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-rose-600 border border-zinc-700/80 hover:border-rose-500 text-zinc-300 hover:text-white transition-all shadow-md cursor-pointer"
               title="Delete Photo"
@@ -1385,7 +1491,47 @@ export const ModelDetailPage: React.FC = () => {
           <span>Back to Models</span>
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Favorite Toggle Button */}
+          <button
+            onClick={() => toggleModelFavorite(model.id)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shadow-md transition-all hover:scale-[1.02] cursor-pointer ${
+              model.isFavorite
+                ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-amber-500/20'
+                : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700'
+            }`}
+            title={model.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
+          >
+            <Star className={`w-3.5 h-3.5 ${model.isFavorite ? 'fill-zinc-950' : 'text-amber-400'}`} />
+            <span>{model.isFavorite ? 'FAVORITED' : 'FAVORITE'}</span>
+          </button>
+
+          {/* Add to Vault / In Vault Button */}
+          <button
+            onClick={() => {
+              if (!vaultUnlocked) {
+                openVaultModal();
+              } else {
+                toggleModelVault(model.id);
+              }
+            }}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shadow-md transition-all hover:scale-[1.02] cursor-pointer ${
+              model.isVaulted
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-zinc-950 shadow-emerald-600/20'
+                : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700'
+            }`}
+            title={
+              !vaultUnlocked
+                ? 'Vault is locked. Click to enter PIN and toggle Vault state.'
+                : model.isVaulted
+                ? 'In Vault: Click to remove model from Vault'
+                : 'Click to add model to Vault'
+            }
+          >
+            <Shield className={`w-3.5 h-3.5 ${model.isVaulted ? 'fill-zinc-950' : 'text-emerald-400'}`} />
+            <span>{model.isVaulted ? 'IN VAULT' : 'ADD TO VAULT'}</span>
+          </button>
+
           <button
             onClick={() => openEditModel(model)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition-all hover:scale-[1.02] cursor-pointer"
@@ -1485,6 +1631,18 @@ export const ModelDetailPage: React.FC = () => {
                   <UserCheck className="w-3.5 h-3.5" />
                   Verified Performer
                 </span>
+                {model.isFavorite && (
+                  <span className="px-3 py-1 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-sm">
+                    <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
+                    Favorite
+                  </span>
+                )}
+                {model.isVaulted && (
+                  <span className="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-sm">
+                    <Shield className="w-3.5 h-3.5 text-emerald-400 fill-emerald-400/20" />
+                    Vault Protected
+                  </span>
+                )}
                 <span className="px-3 py-1 rounded-full bg-zinc-800/90 border border-zinc-700/80 text-zinc-300 text-xs sm:text-sm font-semibold">
                   {model.role || 'Actress'}
                 </span>
@@ -1612,14 +1770,20 @@ export const ModelDetailPage: React.FC = () => {
           {activeTab === 'home' && (
             <>
               <button
-                onClick={() => setShowAddVideoInput(!showAddVideoInput)}
+                onClick={() => {
+                  setShowAddPhotoInput(false);
+                  setShowAddVideoInput(!showAddVideoInput);
+                }}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-750 text-zinc-200 text-xs font-semibold border border-zinc-700 transition-colors cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5 text-amber-400" />
                 <span>Add Video</span>
               </button>
               <button
-                onClick={() => setShowAddPhotoInput(!showAddPhotoInput)}
+                onClick={() => {
+                  setShowAddVideoInput(false);
+                  setShowAddPhotoInput(!showAddPhotoInput);
+                }}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-750 text-zinc-200 text-xs font-semibold border border-zinc-700 transition-colors cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5 text-cyan-400" />
@@ -1629,7 +1793,10 @@ export const ModelDetailPage: React.FC = () => {
           )}
           {activeTab === 'photos' && (
             <button
-              onClick={() => setShowAddPhotoInput(!showAddPhotoInput)}
+              onClick={() => {
+                setShowAddVideoInput(false);
+                setShowAddPhotoInput(!showAddPhotoInput);
+              }}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-750 text-zinc-200 text-xs font-semibold border border-zinc-700 transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5 text-emerald-400" />
@@ -1638,7 +1805,10 @@ export const ModelDetailPage: React.FC = () => {
           )}
           {activeTab === 'videos' && (
             <button
-              onClick={() => setShowAddVideoInput(!showAddVideoInput)}
+              onClick={() => {
+                setShowAddPhotoInput(false);
+                setShowAddVideoInput(!showAddVideoInput);
+              }}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-750 text-zinc-200 text-xs font-semibold border border-zinc-700 transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5 text-amber-400" />
@@ -1648,65 +1818,88 @@ export const ModelDetailPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Quick Add Photo Form Drawer */}
+      {/* Quick Add Photo Form Popup Modal */}
       {showAddPhotoInput && (
-        <form
-          onSubmit={handleQuickAddPhoto}
-          className="p-5 rounded-2xl bg-zinc-900 border border-emerald-500/30 flex flex-col gap-4 animate-in fade-in shadow-2xl"
-        >
-          {/* Hidden inputs for single & multi file pickers */}
-          <input
-            type="file"
-            ref={photoFileInputRef}
-            onChange={handlePhotoFileChange}
-            accept="image/*"
-            multiple
-            className="hidden"
-          />
-          <input
-            type="file"
-            ref={singleRowFileInputRef}
-            onChange={handleSingleRowFileChange}
-            accept="image/*"
-            className="hidden"
-          />
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="absolute inset-0" onClick={() => setShowAddPhotoInput(false)} />
+          <form
+            onSubmit={handleQuickAddPhoto}
+            className="relative z-10 w-full max-w-6xl max-h-[90vh] overflow-y-auto p-5 rounded-2xl bg-zinc-900 border border-emerald-500/30 flex flex-col gap-4 animate-in fade-in shadow-2xl custom-scrollbar"
+          >
+            {/* Hidden inputs for single & multi file pickers */}
+            <input
+              type="file"
+              ref={singleRowFileInputRef}
+              onChange={handleSingleRowFileChange}
+              accept="image/*"
+              multiple
+              className="hidden"
+            />
+            <input
+              type="file"
+              ref={singleRowDbFileInputRef}
+              onChange={handleSingleRowDbFileChange}
+              accept="image/*"
+              multiple
+              className="hidden"
+            />
 
-          {/* Form Header & Quick Actions */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-3">
-            <div className="flex items-center gap-2.5">
-              <span className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                <ImageIcon className="w-5 h-5" />
-              </span>
-              <div>
-                <h4 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
-                  <span>Batch Upload / Multi-Row Photos</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 font-mono font-semibold">
-                    {photoRows.filter(r => r.url.trim()).length} photo(s) ready
-                  </span>
-                </h4>
-                <p className="text-xs text-zinc-400">Add multiple photo URLs or choose local image files to save.</p>
+            {/* Form Header & Quick Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <span className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  <ImageIcon className="w-5 h-5" />
+                </span>
+                <div>
+                  <h4 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
+                    <span>Batch Upload / Multi-Row Photos</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 font-mono font-semibold">
+                      {photoRows.filter(r => r.url.trim()).length} photo(s) ready
+                    </span>
+                  </h4>
+                  <p className="text-xs text-zinc-400">
+                    Use row-level <span className="text-emerald-400 font-semibold">Upload to DB</span> or <span className="text-amber-400 font-semibold">Browse Local</span> for multi-file upload per row.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setProjectPickerModal({ target: 'photos-batch' })}
+                  className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-750 text-cyan-300 hover:text-cyan-200 text-xs font-semibold flex items-center gap-1.5 border border-zinc-700 transition-colors cursor-pointer"
+                  title="Browse images and videos already stored in the project /uploads folder"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Project Folder...</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddPhotoRow}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-semibold flex items-center gap-1.5 border border-emerald-500/30 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Row</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddPhotoInput(false)}
+                  className="p-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white cursor-pointer"
+                  title="Close Popup"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleBrowseLocalPhotoForAdd}
-                className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-750 text-emerald-400 hover:text-emerald-300 text-xs font-semibold flex items-center gap-1.5 border border-zinc-700 transition-colors cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Browse Local Photo(s)...</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleAddPhotoRow}
-                className="px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-semibold flex items-center gap-1.5 border border-emerald-500/30 transition-colors cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Row</span>
+          {photoUploadError && (
+            <div className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-2">
+              <span>{photoUploadError}</span>
+              <button type="button" onClick={() => setPhotoUploadError(null)} className="text-rose-400 hover:text-white cursor-pointer">
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
-          </div>
+          )}
 
           {/* Rows List */}
           <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1 custom-scrollbar">
@@ -1741,20 +1934,45 @@ export const ModelDetailPage: React.FC = () => {
                 <div className="flex-1 w-full space-y-1">
                   <div className="flex items-center justify-between">
                     <label className="text-[11px] font-semibold text-zinc-300">Photo URL or File Upload</label>
-                    <button
-                      type="button"
-                      onClick={() => handleBrowseSingleRowFile(row.id)}
-                      className="text-[11px] text-emerald-400 hover:text-emerald-300 font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      <Upload className="w-3 h-3" />
-                      <span>Browse...</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={uploadingPhotoRowId === row.id}
+                        onClick={() => {
+                          activeBrowseRowIdRef.current = row.id;
+                          singleRowDbFileInputRef.current?.click();
+                        }}
+                        className="text-[10px] text-emerald-300 hover:text-emerald-200 font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60 bg-emerald-500/15 px-2 py-0.5 rounded-lg border border-emerald-500/30 transition-colors"
+                        title="Upload image file directly to PostgreSQL Database (supports multi upload)"
+                      >
+                        {uploadingPhotoRowId === row.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Database className="w-3 h-3 text-emerald-400" />
+                        )}
+                        <span>{uploadingPhotoRowId === row.id ? 'Uploading...' : 'Upload to DB'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={uploadingPhotoRowId === row.id}
+                        onClick={() => handleBrowseSingleRowFile(row.id)}
+                        className="text-[10px] text-amber-300 hover:text-amber-200 font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60 bg-amber-500/15 px-2 py-0.5 rounded-lg border border-amber-500/30 transition-colors"
+                        title="Browse local photo file to project /uploads folder (supports multi upload)"
+                      >
+                        {uploadingPhotoRowId === row.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Upload className="w-3 h-3 text-amber-400" />
+                        )}
+                        <span>{uploadingPhotoRowId === row.id ? 'Uploading...' : 'Browse Local'}</span>
+                      </button>
+                    </div>
                   </div>
                   <input
                     type="text"
                     value={row.url}
                     onChange={(e) => handlePhotoRowChange(row.id, 'url', e.target.value)}
-                    placeholder="e.g. C:\Users\...\photo.jpg or https://..."
+                    placeholder="e.g. /uploads/models/.../images/photo.jpg or https://..."
                     className="w-full px-3.5 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs md:text-sm text-zinc-100 placeholder-zinc-500 focus:border-emerald-500 outline-none font-mono"
                   />
                 </div>
@@ -1824,7 +2042,8 @@ export const ModelDetailPage: React.FC = () => {
               </button>
             </div>
           </div>
-        </form>
+          </form>
+        </div>
       )}
 
       {/* Edit Photo Modal for Model Photos */}
@@ -1885,11 +2104,12 @@ export const ModelDetailPage: React.FC = () => {
 
                   <button
                     type="button"
+                    disabled={isUploadingEditPhoto}
                     onClick={handleBrowseLocalPhotoForEdit}
-                    className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
+                    className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer disabled:opacity-60"
                   >
-                    <Upload className="w-3 h-3" />
-                    <span>Browse Local Photo...</span>
+                    {isUploadingEditPhoto ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                    <span>{isUploadingEditPhoto ? 'Uploading...' : 'Browse Local Photo...'}</span>
                   </button>
                 </div>
 
@@ -1972,10 +2192,17 @@ export const ModelDetailPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  if (window.confirm('Delete this photo from performer profile?')) {
-                    deletePhoto(editingPhoto.id, model.id);
-                    setEditingPhoto(null);
-                  }
+                  const targetPhoto = editingPhoto;
+                  openConfirmDelete({
+                    title: 'Delete Photo?',
+                    message: 'This will remove the photo from the performer profile and delete its uploaded file from the project folder.',
+                    itemName: targetPhoto.description || `${model.name} Photo`,
+                    fileUrl: targetPhoto.url,
+                    onConfirm: async () => {
+                      await deletePhoto(targetPhoto.id, model.id);
+                      setEditingPhoto(null);
+                    },
+                  });
                 }}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-400 hover:text-white text-xs font-bold transition-all cursor-pointer"
               >
@@ -2129,31 +2356,33 @@ export const ModelDetailPage: React.FC = () => {
                     className="hidden"
                   />
 
-                  <button
-                    type="button"
-                    disabled={isUploadingEditDbVideo}
-                    onClick={handleBrowseLocalVideoForEdit}
-                    className={`text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
-                      editVideoType === 'Database'
-                        ? 'text-emerald-400 hover:text-emerald-300'
-                        : 'text-amber-400 hover:text-amber-300'
-                    }`}
-                  >
-                    {isUploadingEditDbVideo ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : editVideoType === 'Database' ? (
-                      <Database className="w-3 h-3" />
-                    ) : (
-                      <Upload className="w-3 h-3" />
-                    )}
-                    <span>
-                      {isUploadingEditDbVideo
-                        ? 'Uploading to PostgreSQL...'
-                        : editVideoType === 'Database'
-                        ? 'Upload Video to DB...'
-                        : 'Browse Local PC Video...'}
-                    </span>
-                  </button>
+                  {(editVideoType === 'Local PC' || editVideoType === 'Database') && (
+                    <button
+                      type="button"
+                      disabled={isUploadingEditDbVideo}
+                      onClick={handleBrowseLocalVideoForEdit}
+                      className={`text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
+                        editVideoType === 'Database'
+                          ? 'text-emerald-400 hover:text-emerald-300'
+                          : 'text-amber-400 hover:text-amber-300'
+                      }`}
+                    >
+                      {isUploadingEditDbVideo ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : editVideoType === 'Database' ? (
+                        <Database className="w-3 h-3" />
+                      ) : (
+                        <Upload className="w-3 h-3" />
+                      )}
+                      <span>
+                        {isUploadingEditDbVideo
+                          ? 'Uploading to PostgreSQL...'
+                          : editVideoType === 'Database'
+                          ? 'Upload Video to DB...'
+                          : 'Browse Local PC Video...'}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 <input
@@ -2202,14 +2431,14 @@ export const ModelDetailPage: React.FC = () => {
                         disabled={isCapturingEditCover}
                         onClick={handleCaptureCoverForEdit}
                         className="text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        title="Extract cover image directly from this video"
+                        title="Get cover, title & duration from this video type"
                       >
                         {isCapturingEditCover ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
                         ) : (
                           <Camera className="w-3 h-3" />
                         )}
-                        <span>{isCapturingEditCover ? 'Capturing...' : 'Use Video Frame'}</span>
+                        <span>{isCapturingEditCover ? 'Extracting...' : 'Get Cover & Title'}</span>
                       </button>
                     )}
 
@@ -2366,10 +2595,17 @@ export const ModelDetailPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  if (window.confirm('Delete this video release from performer catalog?')) {
-                    deleteVideo(editingVideo.id, model.id);
-                    setEditingVideo(null);
-                  }
+                  const targetVideo = editingVideo;
+                  openConfirmDelete({
+                    title: 'Delete Video?',
+                    message: 'This will remove the video release from the performer catalog and delete its uploaded file from the project folder.',
+                    itemName: targetVideo.title,
+                    fileUrl: targetVideo.url,
+                    onConfirm: async () => {
+                      await deleteVideo(targetVideo.id, model.id);
+                      setEditingVideo(null);
+                    },
+                  });
                 }}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-400 hover:text-white text-xs font-bold transition-all cursor-pointer"
               >
@@ -2408,96 +2644,117 @@ export const ModelDetailPage: React.FC = () => {
         </div>
       )}
 
-      {/* Quick Add Video Form Drawer */}
+      {/* Quick Add Video Form Popup Modal */}
       {showAddVideoInput && (
-        <form
-          onSubmit={handleQuickAddVideo}
-          className="p-5 rounded-2xl bg-zinc-900 border border-amber-500/30 flex flex-col gap-4 animate-in fade-in shadow-2xl"
-        >
-          {/* Hidden File Inputs */}
-          <input
-            type="file"
-            ref={videoFileInputRef}
-            onChange={handleVideoFileChange}
-            accept="video/*"
-            multiple
-            className="hidden"
-          />
-          <input
-            type="file"
-            ref={dbVideoFileInputRef}
-            onChange={handleDbVideoBatchFileChange}
-            accept="video/*"
-            multiple
-            className="hidden"
-          />
-          <input
-            type="file"
-            ref={singleRowVideoFileInputRef}
-            onChange={handleSingleRowVideoFileChange}
-            accept="video/*"
-            className="hidden"
-          />
-          <input
-            type="file"
-            ref={singleRowDbVideoFileInputRef}
-            onChange={handleSingleRowDbVideoFileChange}
-            accept="video/*"
-            className="hidden"
-          />
-          <input
-            type="file"
-            ref={singleRowThumbnailInputRef}
-            onChange={handleSingleRowThumbnailChange}
-            accept="image/*"
-            className="hidden"
-          />
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="absolute inset-0" onClick={() => setShowAddVideoInput(false)} />
+          <form
+            onSubmit={handleQuickAddVideo}
+            className="relative z-10 w-full max-w-6xl max-h-[90vh] overflow-y-auto p-5 rounded-2xl bg-zinc-900 border border-amber-500/30 flex flex-col gap-4 animate-in fade-in shadow-2xl custom-scrollbar"
+          >
+            {/* Hidden File Inputs */}
+            <input
+              type="file"
+              ref={videoFileInputRef}
+              onChange={handleVideoFileChange}
+              accept="video/*"
+              multiple
+              className="hidden"
+            />
+            <input
+              type="file"
+              ref={dbVideoFileInputRef}
+              onChange={handleDbVideoBatchFileChange}
+              accept="video/*"
+              multiple
+              className="hidden"
+            />
+            <input
+              type="file"
+              ref={singleRowVideoFileInputRef}
+              onChange={handleSingleRowVideoFileChange}
+              accept="video/*"
+              className="hidden"
+            />
+            <input
+              type="file"
+              ref={singleRowDbVideoFileInputRef}
+              onChange={handleSingleRowDbVideoFileChange}
+              accept="video/*"
+              className="hidden"
+            />
+            <input
+              type="file"
+              ref={singleRowThumbnailInputRef}
+              onChange={handleSingleRowThumbnailChange}
+              accept="image/*"
+              className="hidden"
+            />
 
-          {/* Form Header */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-3">
-            <div className="flex items-center gap-2.5">
-              <span className="p-2 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                <Film className="w-5 h-5" />
-              </span>
-              <div>
-                <h4 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
-                  <span>Batch Upload / Multi-Row Videos</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400 font-mono font-semibold">
-                    {videoRows.filter(r => r.url.trim() || r.title.trim()).length} video(s) ready
-                  </span>
-                </h4>
-                <p className="text-xs text-zinc-400">Upload video files directly into PostgreSQL (auto-extracts video cover), pick local files, or paste URLs for {model.name}.</p>
+            {/* Form Header */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <span className="p-2 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                  <Film className="w-5 h-5" />
+                </span>
+                <div>
+                  <h4 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
+                    <span>Batch Upload / Multi-Row Videos</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400 font-mono font-semibold">
+                      {videoRows.filter(r => r.url.trim() || r.title.trim()).length} video(s) ready
+                    </span>
+                  </h4>
+                  <p className="text-xs text-zinc-400">
+                    Project root folder: <code className="text-amber-300/80">/uploads/models/{model.name.trim().replace(/[^a-zA-Z0-9._-]/g, '_').toLowerCase()}/videos/</code> • Upload to DB, pick local files, or paste URLs.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setProjectPickerModal({ target: 'videos-batch' })}
+                  className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-750 text-cyan-300 hover:text-cyan-200 text-xs font-semibold flex items-center gap-1.5 border border-zinc-700 transition-colors cursor-pointer"
+                  title="Browse videos stored in project /uploads folder"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Project Folder...</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBatchUploadingDb}
+                  onClick={handleBrowseDbVideoBatch}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 border border-emerald-500/40 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {isBatchUploadingDb ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}
+                  <span>{isBatchUploadingDb ? 'Uploading to DB...' : 'Upload Video(s) to DB...'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBrowseLocalVideoForAdd}
+                  className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-750 text-amber-400 hover:text-amber-300 text-xs font-semibold flex items-center gap-1.5 border border-zinc-700 transition-colors cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Browse Local Video(s)...</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddVideoRow}
+                  className="px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 text-xs font-semibold flex items-center gap-1.5 border border-amber-500/30 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Row</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddVideoInput(false)}
+                  className="p-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white cursor-pointer"
+                  title="Close Popup"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={isBatchUploadingDb}
-                onClick={handleBrowseDbVideoBatch}
-                className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 border border-emerald-500/40 transition-colors cursor-pointer disabled:opacity-50"
-              >
-                {isBatchUploadingDb ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}
-                <span>{isBatchUploadingDb ? 'Uploading to DB...' : 'Upload Video(s) to DB...'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleBrowseLocalVideoForAdd}
-                className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-750 text-amber-400 hover:text-amber-300 text-xs font-semibold flex items-center gap-1.5 border border-zinc-700 transition-colors cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Browse Local Video(s)...</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleAddVideoRow}
-                className="px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 text-xs font-semibold flex items-center gap-1.5 border border-amber-500/30 transition-colors cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Row</span>
-              </button>
-            </div>
-          </div>
 
           {dbUploadError && (
             <div className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-2">
@@ -2562,31 +2819,33 @@ export const ModelDetailPage: React.FC = () => {
                       <label className="text-[11px] font-semibold text-zinc-300">
                         {row.videoType === 'Database' ? 'PostgreSQL Video Upload / Stream URL *' : 'Stream URL or Local File Path *'}
                       </label>
-                      <button
-                        type="button"
-                        disabled={uploadingDbRowId === row.id}
-                        onClick={() => handleBrowseSingleRowVideo(row.id)}
-                        className={`text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                          row.videoType === 'Database'
-                            ? 'text-emerald-400 hover:text-emerald-300'
-                            : 'text-amber-400 hover:text-amber-300'
-                        }`}
-                      >
-                        {uploadingDbRowId === row.id ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : row.videoType === 'Database' ? (
-                          <Database className="w-3 h-3" />
-                        ) : (
-                          <Upload className="w-3 h-3" />
-                        )}
-                        <span>
-                          {uploadingDbRowId === row.id
-                            ? 'Uploading to PostgreSQL...'
-                            : row.videoType === 'Database'
-                            ? 'Upload Video to DB...'
-                            : 'Browse PC Video...'}
-                        </span>
-                      </button>
+                      {(row.videoType === 'Local PC' || row.videoType === 'Database') && (
+                        <button
+                          type="button"
+                          disabled={uploadingDbRowId === row.id}
+                          onClick={() => handleBrowseSingleRowVideo(row.id)}
+                          className={`text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                            row.videoType === 'Database'
+                              ? 'text-emerald-400 hover:text-emerald-300'
+                              : 'text-amber-400 hover:text-amber-300'
+                          }`}
+                        >
+                          {uploadingDbRowId === row.id ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : row.videoType === 'Database' ? (
+                            <Database className="w-3 h-3" />
+                          ) : (
+                            <Upload className="w-3 h-3" />
+                          )}
+                          <span>
+                            {uploadingDbRowId === row.id
+                              ? 'Uploading to PostgreSQL...'
+                              : row.videoType === 'Database'
+                              ? 'Upload Video to DB...'
+                              : 'Browse PC Video...'}
+                          </span>
+                        </button>
+                      )}
                     </div>
                     <input
                       type="text"
@@ -2613,14 +2872,14 @@ export const ModelDetailPage: React.FC = () => {
                             disabled={capturingCoverRowId === row.id}
                             onClick={() => handleCaptureCoverFromVideoRow(row.id)}
                             className="text-[11px] text-emerald-400 hover:text-emerald-300 font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                            title="Capture cover thumbnail frame directly from this video"
+                            title="Get cover, title & duration from this video type"
                           >
                             {capturingCoverRowId === row.id ? (
                               <Loader2 className="w-3 h-3 animate-spin" />
                             ) : (
                               <Camera className="w-3 h-3" />
                             )}
-                            <span>{capturingCoverRowId === row.id ? 'Capturing...' : 'From Video'}</span>
+                            <span>{capturingCoverRowId === row.id ? 'Extracting...' : 'Get Cover & Title'}</span>
                           </button>
                         )}
                         <button
@@ -2763,7 +3022,8 @@ export const ModelDetailPage: React.FC = () => {
               </button>
             </div>
           </div>
-        </form>
+          </form>
+        </div>
       )}
 
       {/* Dynamic Tab Content */}
@@ -2905,6 +3165,26 @@ export const ModelDetailPage: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* Project Folder (/uploads) Browser Modal */}
+      <ProjectUploadsModal
+        isOpen={Boolean(projectPickerModal)}
+        onClose={() => setProjectPickerModal(null)}
+        mediaFilter={
+          projectPickerModal?.target.startsWith('video')
+            ? 'video'
+            : projectPickerModal?.target.startsWith('photo')
+            ? 'image'
+            : 'all'
+        }
+        multiSelect={
+          projectPickerModal?.target === 'photos-batch' ||
+          projectPickerModal?.target === 'photo-row' ||
+          projectPickerModal?.target === 'videos-batch'
+        }
+        preferredModelName={model.name}
+        onSelectFiles={handleProjectFilesSelected}
+      />
     </div>
   );
 };

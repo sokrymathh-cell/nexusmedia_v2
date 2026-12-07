@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { X, Save, Sparkles, Plus, Trash2, Link as LinkIcon, Globe, Loader2, Edit3 } from 'lucide-react';
+import { X, Save, Sparkles, Plus, Trash2, Link as LinkIcon, Globe, Loader2, Edit3, Upload, AlertTriangle } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SocialLink } from '../types';
 import { CountrySelect } from './CountrySelect';
 import { saveModelSocialLinksToDb } from '../lib/api';
-import { resolveMediaUrl } from '../utils/helpers';
+import { resolveMediaUrl, uploadImageFileToProjectFolder } from '../utils/helpers';
+import { findModelNameMatches } from '../utils/modelSimilarity';
 import {
   BUILT_IN_PLATFORMS,
   PlatformMeta,
@@ -22,7 +23,7 @@ import {
 } from '../utils/socialPlatforms';
 
 export const EditModelDialog: React.FC = () => {
-  const { editModelModal, closeEditModel, updateModel, studios } = useApp();
+  const { editModelModal, closeEditModel, updateModel, studios, models, vaultUnlocked } = useApp();
 
   const [formData, setFormData] = useState({
     name: '',
@@ -46,6 +47,40 @@ export const EditModelDialog: React.FC = () => {
   const [newSocialIcon, setNewSocialIcon] = useState<string>('');
   const [isFetchingIcon, setIsFetchingIcon] = useState<boolean>(false);
   const [editingSocialId, setEditingSocialId] = useState<string | null>(null);
+  const [uploadingAvatar, setUploadingAvatar] = useState<boolean>(false);
+  const [confirmDuplicateSave, setConfirmDuplicateSave] = useState<boolean>(false);
+  const [duplicateError, setDuplicateError] = useState<string | null>(null);
+  const avatarFileInputRef = useRef<HTMLInputElement>(null);
+
+  const nameMatches = useMemo(
+    () =>
+      findModelNameMatches(formData.name, models, {
+        excludeId: editModelModal?.id,
+        includeVaulted: vaultUnlocked,
+      }),
+    [formData.name, models, editModelModal?.id, vaultUnlocked]
+  );
+
+  useEffect(() => {
+    setConfirmDuplicateSave(false);
+    setDuplicateError(null);
+  }, [formData.name, editModelModal?.id]);
+
+  const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setUploadingAvatar(true);
+      const url = await uploadImageFileToProjectFolder(file, formData.name || editModelModal?.name);
+      setFormData((prev) => ({ ...prev, avatarUrl: url }));
+    } catch (err: any) {
+      console.error('Failed uploading avatar:', err);
+      alert(err?.message || 'Failed to upload image file to project folder');
+    } finally {
+      setUploadingAvatar(false);
+      if (avatarFileInputRef.current) avatarFileInputRef.current.value = '';
+    }
+  };
 
   const platformLockedRef = useRef(false);
   const labelEditedRef = useRef(false);
@@ -280,6 +315,13 @@ export const EditModelDialog: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (nameMatches.duplicates.length > 0 && !confirmDuplicateSave) {
+      setDuplicateError(
+        `Duplicate model "${nameMatches.duplicates[0].model.name}" already exists. Tick the confirmation box below to save anyway.`
+      );
+      return;
+    }
+    setDuplicateError(null);
 
     let finalSocials = [...socialLinks];
     if (newSocialUrl.trim()) {
@@ -359,7 +401,7 @@ export const EditModelDialog: React.FC = () => {
         <form onSubmit={handleSubmit} className="p-6 overflow-y-auto space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Name */}
-            <div className="sm:col-span-2">
+            <div className="sm:col-span-2 space-y-2">
               <label className="block text-xs font-semibold text-zinc-400 mb-1.5">
                 Performer Name *
               </label>
@@ -368,9 +410,63 @@ export const EditModelDialog: React.FC = () => {
                 required
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-100 text-sm focus:border-emerald-500 outline-none transition-colors"
+                className={`w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border text-zinc-100 text-sm outline-none transition-colors ${
+                  nameMatches.duplicates.length > 0
+                    ? 'border-rose-500/70 focus:border-rose-400'
+                    : nameMatches.similar.length > 0
+                    ? 'border-amber-500/60 focus:border-amber-400'
+                    : 'border-zinc-800 focus:border-emerald-500'
+                }`}
                 placeholder="e.g. Melanie Marie"
               />
+
+              {duplicateError && (
+                <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>{duplicateError}</span>
+                </div>
+              )}
+
+              {nameMatches.duplicates.length > 0 && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 space-y-2">
+                  <div className="text-xs font-bold text-rose-300 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                    <span>Duplicate model name exists: {nameMatches.duplicates.map((d) => d.model.name).join(', ')}</span>
+                  </div>
+                  <label className="flex items-center gap-2 text-[11px] text-rose-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={confirmDuplicateSave}
+                      onChange={(e) => {
+                        setConfirmDuplicateSave(e.target.checked);
+                        if (e.target.checked) setDuplicateError(null);
+                      }}
+                      className="rounded border-rose-500/50 bg-zinc-950 text-rose-500"
+                    />
+                    <span>Confirm: Save duplicate name anyway</span>
+                  </label>
+                </div>
+              )}
+
+              {nameMatches.similar.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-1.5">
+                  <div className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>Similar model name(s) in catalog:</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {nameMatches.similar.slice(0, 5).map(({ model: m, similarity }) => (
+                      <span
+                        key={m.id}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-zinc-950/90 border border-amber-500/30 text-[11px] text-zinc-200"
+                      >
+                        <span>{m.name}</span>
+                        <span className="text-amber-300 font-mono text-[10px]">{similarity}%</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Role */}
@@ -438,20 +534,38 @@ export const EditModelDialog: React.FC = () => {
 
             {/* Avatar URL */}
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-zinc-400 mb-1.5">
-                Avatar Image URL
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-semibold text-zinc-400">
+                  Avatar Image URL
+                </label>
+                <button
+                  type="button"
+                  onClick={() => avatarFileInputRef.current?.click()}
+                  disabled={uploadingAvatar}
+                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-emerald-400 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {uploadingAvatar ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                  <span>{uploadingAvatar ? 'Uploading...' : 'Upload Image to Project Folder'}</span>
+                </button>
+                <input
+                  ref={avatarFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleAvatarFileChange}
+                  className="hidden"
+                />
+              </div>
               <div className="flex gap-2">
                 <input
                   type="text"
                   value={formData.avatarUrl}
                   onChange={(e) => setFormData({ ...formData, avatarUrl: e.target.value })}
                   className="flex-1 px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-100 text-sm focus:border-emerald-500 outline-none transition-colors"
-                  placeholder="https://..."
+                  placeholder="https://... or /uploads/..."
                 />
                 {formData.avatarUrl && (
                   <div className="w-10 h-10 rounded-xl overflow-hidden bg-zinc-950 border border-zinc-700 flex-shrink-0">
-                    <img src={formData.avatarUrl} alt="Preview" className="w-full h-full object-cover" />
+                    <img src={resolveMediaUrl(formData.avatarUrl)} alt="Preview" className="w-full h-full object-cover" />
                   </div>
                 )}
               </div>

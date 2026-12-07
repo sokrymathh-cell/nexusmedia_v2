@@ -11,7 +11,6 @@ import {
   Shuffle, 
   Clapperboard, 
   ExternalLink, 
-  Maximize2, 
   Check, 
   Film, 
   Radio, 
@@ -20,13 +19,20 @@ import {
   Maximize,
   Minimize,
   ArrowLeft,
-  Database
+  Database,
+  RefreshCw,
+  Scaling
 } from 'lucide-react';
 import Hls from 'hls.js';
 import { useApp } from '../context/AppContext';
-import { Video, Model } from '../types';
-import { resolveMediaUrl, resolveVideoCoverUrl, detectVideoEngine, getCountryFlag } from '../utils/helpers';
-import { CountryFlag } from '../components/CountryFlag';
+import { Video } from '../types';
+import { 
+  resolveMediaUrl, 
+  resolveVideoCoverUrl, 
+  detectVideoEngine, 
+  cleanPathOrUrl, 
+  isLocalPcPath 
+} from '../utils/helpers';
 
 // Helper to convert any URL or embed code to a safe iframe embed src
 function getIframeSrc(inputUrlOrCode: string): string | null {
@@ -60,8 +66,20 @@ function getIframeSrc(inputUrlOrCode: string): string | null {
   return str;
 }
 
+function formatReelTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  }
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
 export const ReelsPage: React.FC = () => {
-  const { allVideos, models, navigate, selectModel, openVideoModal, blurMode } = useApp();
+  const { allVideos, models, navigate, openVideoPlayer, blurMode, activeVideo, searchModalOpen } = useApp();
   
   const [shuffledVideos, setShuffledVideos] = useState<Video[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(0);
@@ -71,11 +89,23 @@ export const ReelsPage: React.FC = () => {
   const [likesCount, setLikesCount] = useState<number>(88);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<boolean>(false);
-  const [isFullscreenMode, setIsFullscreenMode] = useState<boolean>(true); // DEFAULT FULL SCREEN MODE!
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const [isFullscreenMode, setIsFullscreenMode] = useState<boolean>(false);
+  const [frameMode, setFrameMode] = useState<'contain' | 'cover'>('contain');
+  const [currentTime, setCurrentTime] = useState<number>(0);
+  const [duration, setDuration] = useState<number>(0);
+  const [bufferedEnd, setBufferedEnd] = useState<number>(0);
+  const [isScrubbing, setIsScrubbing] = useState<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const timelineRef = useRef<HTMLDivElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const mutedRef = useRef<boolean>(isMuted);
+  mutedRef.current = isMuted;
+  const nativeFsEnteredRef = useRef<boolean>(false);
+  const hasInitializedFeedRef = useRef<boolean>(false);
+  const loadedStreamKeyRef = useRef<string>('');
 
   // Fisher-Yates Shuffle helper
   const shuffleArray = useCallback((array: Video[]): Video[] => {
@@ -87,69 +117,148 @@ export const ReelsPage: React.FC = () => {
     return arr;
   }, []);
 
-  // Initialize shuffled videos list
+  // Initialize shuffled videos list once; on background updates sync items without interrupting playback
   useEffect(() => {
-    if (allVideos.length > 0) {
+    if (allVideos.length === 0) {
+      hasInitializedFeedRef.current = false;
+      setShuffledVideos([]);
+      setCurrentIndex(0);
+      return;
+    }
+
+    if (!hasInitializedFeedRef.current) {
+      hasInitializedFeedRef.current = true;
       setShuffledVideos(shuffleArray(allVideos));
       setCurrentIndex(0);
+      return;
     }
+
+    setShuffledVideos((prev) => {
+      const latestById = new Map(allVideos.map((v) => [v.id, v]));
+      const updated = prev
+        .map((v) => latestById.get(v.id))
+        .filter((v): v is Video => Boolean(v));
+
+      const existingIds = new Set(updated.map((v) => v.id));
+      const added = allVideos.filter((v) => !existingIds.has(v.id));
+
+      return added.length > 0 ? [...updated, ...added] : updated.length > 0 ? updated : shuffleArray(allVideos);
+    });
   }, [allVideos, shuffleArray]);
 
   const currentVideo = shuffledVideos[currentIndex];
+  const currentVideoId = currentVideo?.id;
+  const currentVideoUrl = currentVideo?.url || '';
   const currentModel = currentVideo 
     ? models.find((m) => m.id === currentVideo.modelId || m.name === currentVideo.modelName)
     : null;
 
   const engineType = currentVideo ? detectVideoEngine(currentVideo) : 'MP4';
-  const mediaUrl = currentVideo ? resolveMediaUrl(currentVideo.url) : '';
+  const mediaUrl = currentVideo ? resolveMediaUrl(currentVideoUrl) : '';
   const normalizedEngine = (engineType || '').toString().toLowerCase();
 
-  // Reset likes count per video
+  // Reset likes count and timeline progress only when active video ID actually changes
   useEffect(() => {
-    if (currentVideo) {
+    if (currentVideoId && currentVideo) {
       setIsLiked(false);
       setLikesCount(currentVideo.views ? Math.floor(currentVideo.views * 0.45) + 14 : 88);
       setLoadError(false);
+      setCurrentTime(0);
+      setDuration(0);
+      setBufferedEnd(0);
     }
-  }, [currentIndex, currentVideo]);
+  }, [currentVideoId]);
 
-  // Setup HLS or standard Video HTML5 player for the current video
+  // Setup HLS or standard Video HTML5 player only when active video ID/URL changes
   useEffect(() => {
-    if (!currentVideo) return;
+    if (!currentVideoId || normalizedEngine === 'if') {
+      loadedStreamKeyRef.current = '';
+      return;
+    }
 
-    setLoadError(false);
     const videoEl = videoRef.current;
     if (!videoEl) return;
 
-    videoEl.muted = isMuted;
+    const clean = cleanPathOrUrl(currentVideoUrl);
+    const isTs = clean.match(/\.(ts|m2ts)$/i) !== null;
+    const isHlsStream = normalizedEngine === 'm3u8' || clean.includes('.m3u8') || isTs;
+    const streamSrc = isTs && isLocalPcPath(clean)
+      ? `/api/video/hls.m3u8?path=${encodeURIComponent(clean)}`
+      : mediaUrl;
 
-    if (normalizedEngine === 'm3u8') {
+    const streamKey = `${currentVideoId}::${streamSrc}::${normalizedEngine}::${reloadNonce}`;
+    if (loadedStreamKeyRef.current === streamKey) {
+      return;
+    }
+    loadedStreamKeyRef.current = streamKey;
+    setLoadError(false);
+
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+
+    if (!streamSrc) {
+      setLoadError(true);
+      return;
+    }
+
+    videoEl.muted = mutedRef.current;
+
+    if (isHlsStream) {
       if (Hls.isSupported()) {
-        if (hlsRef.current) {
-          hlsRef.current.destroy();
-        }
         const hls = new Hls({
           enableWorker: true,
           lowLatencyMode: true,
           startLevel: -1,
+          backBufferLength: 90,
+          maxBufferLength: 60,
+          fragLoadingTimeOut: 20000,
+          manifestLoadingTimeOut: 15000,
         });
         hlsRef.current = hls;
-        hls.loadSource(mediaUrl);
+        hls.loadSource(streamSrc);
         hls.attachMedia(videoEl);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
         });
         hls.on(Hls.Events.ERROR, (_, data) => {
-          if (data.fatal) {
-            setLoadError(true);
+          if (data && data.fatal) {
+            switch (data.type) {
+              case Hls.ErrorTypes.NETWORK_ERROR:
+                hls.startLoad();
+                break;
+              case Hls.ErrorTypes.MEDIA_ERROR:
+                hls.recoverMediaError();
+                break;
+              default:
+                if (isTs && mediaUrl) {
+                  hls.destroy();
+                  hlsRef.current = null;
+                  videoEl.src = mediaUrl;
+                  videoEl.load();
+                  videoEl.play().then(() => setIsPlaying(true)).catch(() => setLoadError(true));
+                } else {
+                  setLoadError(true);
+                  hls.destroy();
+                  hlsRef.current = null;
+                }
+                break;
+            }
           }
         });
       } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+        videoEl.src = streamSrc;
+        videoEl.load();
+        videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+      } else {
         videoEl.src = mediaUrl;
+        videoEl.load();
         videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
       }
-    } else if (normalizedEngine === 'mp4' || normalizedEngine === 'local pc' || normalizedEngine === 'database') {
-      videoEl.src = mediaUrl;
+    } else {
+      videoEl.src = streamSrc;
+      videoEl.load();
       videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
     }
 
@@ -159,30 +268,51 @@ export const ReelsPage: React.FC = () => {
         hlsRef.current = null;
       }
     };
-  }, [currentIndex, currentVideo, mediaUrl, normalizedEngine, isMuted]);
+  }, [currentVideoId, currentVideoUrl, mediaUrl, normalizedEngine, reloadNonce]);
 
-  // Sync mute state on video element
+  // Sync mute state on video element without reloading stream
   useEffect(() => {
     if (videoRef.current) {
       videoRef.current.muted = isMuted;
     }
   }, [isMuted]);
 
-  // Handle advancing to next reel non-stop
+  // Keep fullscreen state synced with native ESC/exit events
+  useEffect(() => {
+    const handleFsChange = () => {
+      if (document.fullscreenElement) {
+        nativeFsEnteredRef.current = true;
+      } else if (nativeFsEnteredRef.current) {
+        nativeFsEnteredRef.current = false;
+        setIsFullscreenMode(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+  }, []);
+
+  // Handle advancing to next reel via button or keyboard
   const handleNextReel = useCallback(() => {
+    if (allVideos.length === 0) return;
+    if (shuffledVideos.length <= 1 && allVideos.length <= 1) {
+      setCurrentIndex(0);
+      return;
+    }
     setShuffledVideos((prev) => {
       if (currentIndex >= prev.length - 2) {
-        // Infinite non-stop feed: append another shuffled batch!
         return [...prev, ...shuffleArray(allVideos)];
       }
       return prev;
     });
     setCurrentIndex((prev) => prev + 1);
-  }, [currentIndex, allVideos, shuffleArray]);
+  }, [currentIndex, shuffledVideos.length, allVideos, shuffleArray]);
 
   const handlePrevReel = useCallback(() => {
-    setCurrentIndex((prev) => (prev > 0 ? prev - 1 : 0));
-  }, []);
+    setCurrentIndex((prev) => {
+      if (prev > 0) return prev - 1;
+      return shuffledVideos.length > 1 ? shuffledVideos.length - 1 : 0;
+    });
+  }, [shuffledVideos.length]);
 
   const handleShuffleNewBatch = () => {
     if (allVideos.length > 0) {
@@ -198,6 +328,57 @@ export const ReelsPage: React.FC = () => {
       setIsPlaying(false);
     } else {
       videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+    }
+  };
+
+  const handleVideoTimeUpdate = () => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (!isScrubbing) {
+      setCurrentTime(el.currentTime || 0);
+    }
+    if (Number.isFinite(el.duration) && el.duration > 0) {
+      setDuration(el.duration);
+    }
+    if (el.buffered.length > 0) {
+      try {
+        setBufferedEnd(el.buffered.end(el.buffered.length - 1));
+      } catch {}
+    }
+  };
+
+  const seekToPointer = (clientX: number) => {
+    const el = videoRef.current;
+    const bar = timelineRef.current;
+    if (!el || !bar || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    const rect = bar.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const targetTime = ratio * el.duration;
+    el.currentTime = targetTime;
+    setCurrentTime(targetTime);
+  };
+
+  const handleTimelinePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsScrubbing(true);
+    seekToPointer(e.clientX);
+  };
+
+  const handleTimelinePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isScrubbing) return;
+    e.stopPropagation();
+    seekToPointer(e.clientX);
+  };
+
+  const handleTimelinePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isScrubbing) return;
+    e.stopPropagation();
+    seekToPointer(e.clientX);
+    setIsScrubbing(false);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
     }
   };
 
@@ -220,42 +401,56 @@ export const ReelsPage: React.FC = () => {
   const handleModelClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (currentModel) {
-      selectModel(currentModel);
-      navigate('model-detail');
+      navigate('model-detail', currentModel.id);
     }
   };
 
   const toggleContainerFullscreen = () => {
-    if (!containerRef.current) return;
-    if (!document.fullscreenElement) {
-      containerRef.current.requestFullscreen().then(() => setIsFullscreenMode(true)).catch(() => {});
+    if (!isFullscreenMode) {
+      setIsFullscreenMode(true);
+      if (containerRef.current && !document.fullscreenElement) {
+        containerRef.current.requestFullscreen().catch(() => {});
+      }
     } else {
-      if (document.exitFullscreen) {
-        document.exitFullscreen().then(() => setIsFullscreenMode(false)).catch(() => {});
+      setIsFullscreenMode(false);
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
       }
     }
   };
 
-  // Keyboard Navigation (ArrowUp / ArrowDown / Space / Mute)
+  // Keyboard Navigation (ArrowUp / ArrowDown / PageUp / PageDown / Space Play-Pause / Mute)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+      if (activeVideo || searchModalOpen) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
+      ) {
         return;
       }
-      if (e.key === 'ArrowDown' || e.key === ' ') {
+      if (e.key === 'ArrowDown' || e.key === 'PageDown') {
         e.preventDefault();
+        e.stopPropagation();
         handleNextReel();
-      } else if (e.key === 'ArrowUp') {
+      } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
         e.preventDefault();
+        e.stopPropagation();
         handlePrevReel();
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        togglePlayPause();
       } else if (e.key.toLowerCase() === 'm') {
         e.preventDefault();
         setIsMuted((prev) => !prev);
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleNextReel, handlePrevReel]);
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
+  }, [handleNextReel, handlePrevReel, activeVideo, searchModalOpen, isPlaying]);
 
   if (allVideos.length === 0) {
     return (
@@ -278,32 +473,103 @@ export const ReelsPage: React.FC = () => {
       ref={containerRef}
       className={`relative w-full ${
         isFullscreenMode 
-          ? 'h-screen fixed inset-0 z-50 bg-black' 
-          : 'h-[calc(100vh-61px)] md:h-[calc(100vh-61px)] bg-black'
+          ? 'h-[100dvh] w-screen fixed inset-0 z-50 bg-black' 
+          : 'h-[calc(100dvh-3.5rem-4rem)] sm:h-[calc(100dvh-4rem-4rem)] md:h-[calc(100dvh-4rem)] bg-black'
       } overflow-hidden flex items-center justify-center select-none transition-all`}
     >
-      {/* 1. FULL SCREEN VIDEO / IFRAME PLAYER */}
+      {/* 1. RESPONSIVE VIDEO / IFRAME STAGE */}
       {currentVideo && (
-        <div className="absolute inset-0 w-full h-full bg-black flex items-center justify-center">
+        <div className="absolute inset-0 w-full h-full bg-black flex items-center justify-center overflow-hidden">
           {normalizedEngine === 'if' && iframeSrc ? (
             <iframe
+              key={`${currentVideo.id}-${reloadNonce}`}
               src={iframeSrc}
               title={currentVideo.title}
-              className={`w-full h-full border-0 pointer-events-auto ${blurMode ? 'blur-md hover:blur-none transition-all duration-300' : ''}`}
+              className={`border-0 pointer-events-auto ${
+                frameMode === 'contain'
+                  ? 'w-full h-full max-w-5xl max-h-full aspect-video'
+                  : 'w-full h-full'
+              } ${blurMode ? 'blur-md hover:blur-none transition-all duration-300' : ''}`}
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
               allowFullScreen
             />
           ) : (
             <video
               ref={videoRef}
-              loop={false}
+              loop
               playsInline
-              onEnded={handleNextReel} // AUTO-PLAY NEXT RANDOM REEL NON-STOP ON FINISH!
+              onPlay={() => setIsPlaying(true)}
+              onPause={() => setIsPlaying(false)}
+              onLoadedMetadata={() => {
+                setLoadError(false);
+                if (videoRef.current && Number.isFinite(videoRef.current.duration)) {
+                  setDuration(videoRef.current.duration);
+                }
+              }}
+              onDurationChange={() => {
+                if (videoRef.current && Number.isFinite(videoRef.current.duration)) {
+                  setDuration(videoRef.current.duration);
+                }
+              }}
+              onTimeUpdate={handleVideoTimeUpdate}
               onError={() => setLoadError(true)}
               onClick={togglePlayPause}
-              className={`w-full h-full object-cover cursor-pointer ${blurMode ? 'blur-md hover:blur-none transition-all duration-300' : ''}`}
+              className={`w-full h-full max-w-full max-h-full ${
+                frameMode === 'contain' ? 'object-contain' : 'object-cover'
+              } cursor-pointer ${blurMode ? 'blur-md hover:blur-none transition-all duration-300' : ''}`}
               poster={resolveVideoCoverUrl(currentVideo)}
             />
+          )}
+
+          {/* Small Facebook Reels-style Bottom Video Timeline Scrubber */}
+          {normalizedEngine !== 'if' && !loadError && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`absolute bottom-0 left-0 right-0 z-30 px-3 sm:px-5 pb-2.5 pt-8 bg-gradient-to-t from-black/70 via-black/25 to-transparent pointer-events-auto group transition-opacity duration-200 ${
+                isScrubbing ? 'opacity-100' : 'opacity-0 hover:opacity-100 focus-within:opacity-100'
+              }`}
+            >
+              <div className="flex items-center justify-between text-[11px] font-mono text-white/90 mb-1.5 px-0.5 drop-shadow">
+                <span className="tabular-nums">{formatReelTime(currentTime)}</span>
+                <span className="tabular-nums text-white/65">{duration > 0 ? formatReelTime(duration) : '--:--'}</span>
+              </div>
+              <div
+                ref={timelineRef}
+                role="slider"
+                aria-label="Video timeline"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(duration || 0)}
+                aria-valuenow={Math.round(currentTime)}
+                onPointerDown={handleTimelinePointerDown}
+                onPointerMove={handleTimelinePointerMove}
+                onPointerUp={handleTimelinePointerUp}
+                onPointerCancel={handleTimelinePointerUp}
+                className="relative w-full py-1.5 cursor-pointer touch-none"
+              >
+                <div className={`relative w-full ${isScrubbing ? 'h-1.5' : 'h-[3px] group-hover:h-1.5'} rounded-full bg-white/25 overflow-visible transition-all duration-150`}>
+                  {/* Buffered Track */}
+                  <div
+                    className="absolute inset-y-0 left-0 rounded-full bg-white/35 transition-[width] duration-150"
+                    style={{
+                      width: `${duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0}%`,
+                    }}
+                  />
+                  {/* Played Progress Track */}
+                  <div
+                    className="absolute inset-y-0 left-0 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.65)]"
+                    style={{
+                      width: `${duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0}%`,
+                    }}
+                  >
+                    <span
+                      className={`absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2 rounded-full bg-white shadow-md transition-transform duration-150 ${
+                        isScrubbing ? 'w-3 h-3 scale-100' : 'w-2.5 h-2.5 scale-0 group-hover:scale-100'
+                      }`}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
           )}
 
           {/* Fallback Poster Background if Video Loading Error */}
@@ -320,47 +586,63 @@ export const ReelsPage: React.FC = () => {
               <div className="relative z-10">
                 <h4 className="text-sm md:text-base font-bold text-zinc-100">{currentVideo.title}</h4>
                 <p className="text-xs text-zinc-400 mt-1 font-mono">
-                  {currentVideo.videoType || 'Local Stream'} • Click below to launch dedicated player
+                  {currentVideo.videoType || 'Local Stream'} • Click below to retry or open dedicated player
                 </p>
               </div>
-              <button
-                onClick={() => openVideoModal(currentVideo)}
-                className="relative z-10 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold shadow-lg transition-transform active:scale-95 flex items-center gap-2"
-              >
-                <ExternalLink className="w-4 h-4" />
-                <span>Launch Dedicated Player</span>
-              </button>
+              <div className="relative z-10 flex items-center justify-center gap-2.5 flex-wrap">
+                <button
+                  onClick={() => setReloadNonce((n) => n + 1)}
+                  className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100 text-xs font-bold shadow-lg transition-transform active:scale-95 flex items-center gap-2"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Retry</span>
+                </button>
+                <button
+                  onClick={() => openVideoPlayer(currentVideo)}
+                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold shadow-lg transition-transform active:scale-95 flex items-center gap-2"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>Dedicated Player</span>
+                </button>
+                <button
+                  onClick={handleNextReel}
+                  className="px-4 py-2.5 rounded-xl bg-rose-500/90 hover:bg-rose-400 text-white text-xs font-bold shadow-lg transition-transform active:scale-95 flex items-center gap-2"
+                >
+                  <ChevronDown className="w-4 h-4" />
+                  <span>Next Reel</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
       )}
 
       {/* 2. TOP OVERLAY HEADER BAR */}
-      <div className="absolute top-0 left-0 right-0 z-30 p-4 md:p-6 bg-gradient-to-b from-black/90 via-black/50 to-transparent flex items-center justify-between text-white pointer-events-auto">
-        <div className="flex items-center gap-3">
+      <div className="absolute top-0 left-0 right-0 z-30 p-3 sm:p-4 md:p-6 flex items-center justify-between gap-2 text-white pointer-events-auto">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             onClick={() => navigate('home')}
-            className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-bold transition-all backdrop-blur-md active:scale-95 shadow-md"
+            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-bold transition-all backdrop-blur-md active:scale-95 shadow-md shrink-0"
             title="Return to Main Directory Home"
           >
             <ArrowLeft className="w-3.5 h-3.5 text-amber-400" />
             <span className="hidden sm:inline">Directory</span>
           </button>
 
-          <div className="px-3 py-1 rounded-full bg-rose-500/90 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-lg shadow-rose-950/50 animate-pulse">
+          <div className="px-2.5 sm:px-3 py-1 rounded-full bg-rose-500/90 text-white text-[11px] sm:text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-lg shadow-rose-950/50 shrink-0">
             <Radio className="w-3.5 h-3.5" />
-            <span>FB REELS • FULL SCREEN</span>
+            <span>REELS</span>
           </div>
 
-          <span className="text-xs md:text-sm text-zinc-300 font-mono hidden sm:inline-block">
+          <span className="text-xs md:text-sm text-zinc-300 font-mono hidden sm:inline-block whitespace-nowrap">
             Reel #{currentIndex + 1} / {shuffledVideos.length}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {/* Active Engine Type Badge */}
           {currentVideo && (
-            <span className="px-2.5 py-1 rounded-xl bg-zinc-900/80 border border-zinc-700/80 text-xs text-zinc-200 font-mono uppercase flex items-center gap-1.5 backdrop-blur-md">
+            <span className="hidden md:flex px-2.5 py-1 rounded-xl bg-zinc-900/80 border border-zinc-700/80 text-xs text-zinc-200 font-mono uppercase items-center gap-1.5 backdrop-blur-md">
               {normalizedEngine === 'database' && <Database className="w-3.5 h-3.5 text-emerald-400" />}
               {normalizedEngine === 'm3u8' && <Radio className="w-3.5 h-3.5 text-cyan-400" />}
               {normalizedEngine === 'local pc' && <HardDrive className="w-3.5 h-3.5 text-emerald-400" />}
@@ -370,14 +652,28 @@ export const ReelsPage: React.FC = () => {
             </span>
           )}
 
+          {/* Video Frame Fit / Fill Toggle */}
+          <button
+            onClick={() => setFrameMode((prev) => (prev === 'contain' ? 'cover' : 'contain'))}
+            className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-bold transition-all active:scale-95 shadow-lg backdrop-blur-md ${
+              frameMode === 'contain'
+                ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                : 'bg-zinc-900/80 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
+            }`}
+            title={frameMode === 'contain' ? 'Showing full video frame (Fit). Click to Fill screen' : 'Filling screen (Cover). Click to Fit full frame'}
+          >
+            <Scaling className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{frameMode === 'contain' ? 'Fit Frame' : 'Fill Screen'}</span>
+          </button>
+
           {/* Shuffle New Batch */}
           <button
             onClick={handleShuffleNewBatch}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-700 text-amber-400 text-xs font-bold transition-all active:scale-95 shadow-lg backdrop-blur-md"
+            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-700 text-amber-400 text-xs font-bold transition-all active:scale-95 shadow-lg backdrop-blur-md"
             title="Reshuffle All Videos Randomly"
           >
             <Shuffle className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden sm:inline">Shuffle Batch</span>
+            <span className="hidden sm:inline">Shuffle</span>
           </button>
 
           {/* Full Screen Mode Toggle */}
@@ -392,7 +688,7 @@ export const ReelsPage: React.FC = () => {
       </div>
 
       {/* 3. RIGHT FLOATING ACTIONS COLUMN (Facebook Reels Style) */}
-      <div className="absolute right-4 md:right-6 bottom-24 md:bottom-28 z-30 flex flex-col items-center gap-5 text-white pointer-events-auto">
+      <div className="absolute right-3 sm:right-4 md:right-6 bottom-20 sm:bottom-24 z-30 flex flex-col items-center gap-3 sm:gap-4 text-white pointer-events-auto">
         {/* Model Profile Avatar */}
         {currentModel && (
           <button
@@ -400,7 +696,7 @@ export const ReelsPage: React.FC = () => {
             className="relative group focus:outline-none"
             title={`View ${currentModel.name}'s Profile`}
           >
-            <div className="w-14 h-14 rounded-full p-0.5 bg-gradient-to-tr from-amber-400 via-rose-500 to-indigo-500 shadow-2xl group-hover:scale-110 transition-transform">
+            <div className="w-11 h-11 sm:w-14 sm:h-14 rounded-full p-0.5 bg-gradient-to-tr from-amber-400 via-rose-500 to-indigo-500 shadow-2xl group-hover:scale-110 transition-transform">
               <img
                 src={currentModel.avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150'}
                 alt={currentModel.name}
@@ -418,14 +714,14 @@ export const ReelsPage: React.FC = () => {
           onClick={handleLikeToggle}
           className="flex flex-col items-center gap-1 group active:scale-90 transition-transform"
         >
-          <div className={`p-3.5 rounded-full backdrop-blur-md border transition-all ${
+          <div className={`p-2.5 sm:p-3.5 rounded-full backdrop-blur-md border transition-all ${
             isLiked 
               ? 'bg-rose-500 text-white border-rose-400 shadow-xl shadow-rose-500/40' 
               : 'bg-zinc-900/80 text-zinc-200 border-zinc-700/80 hover:bg-zinc-800'
           }`}>
-            <Heart className={`w-6 h-6 ${isLiked ? 'fill-current scale-110' : ''}`} />
+            <Heart className={`w-5 h-5 sm:w-6 sm:h-6 ${isLiked ? 'fill-current scale-110' : ''}`} />
           </div>
-          <span className="text-xs font-bold tracking-tight text-zinc-200 drop-shadow-md">
+          <span className="text-[11px] sm:text-xs font-bold tracking-tight text-zinc-200 drop-shadow-md">
             {likesCount}
           </span>
         </button>
@@ -435,10 +731,10 @@ export const ReelsPage: React.FC = () => {
           onClick={handleShare}
           className="flex flex-col items-center gap-1 group active:scale-90 transition-transform"
         >
-          <div className="p-3.5 rounded-full bg-zinc-900/80 text-zinc-200 border border-zinc-700/80 hover:bg-zinc-800 backdrop-blur-md shadow-xl">
-            {copiedLink ? <Check className="w-6 h-6 text-emerald-400" /> : <Share2 className="w-6 h-6" />}
+          <div className="p-2.5 sm:p-3.5 rounded-full bg-zinc-900/80 text-zinc-200 border border-zinc-700/80 hover:bg-zinc-800 backdrop-blur-md shadow-xl">
+            {copiedLink ? <Check className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-400" /> : <Share2 className="w-5 h-5 sm:w-6 sm:h-6" />}
           </div>
-          <span className="text-xs font-bold tracking-tight text-zinc-200 drop-shadow-md">
+          <span className="text-[11px] sm:text-xs font-bold tracking-tight text-zinc-200 drop-shadow-md">
             {copiedLink ? 'Copied!' : 'Share'}
           </span>
         </button>
@@ -449,15 +745,15 @@ export const ReelsPage: React.FC = () => {
           className="flex flex-col items-center gap-1 group active:scale-90 transition-transform"
           title={isMuted ? 'Unmute Audio' : 'Mute Audio'}
         >
-          <div className={`p-3.5 rounded-full backdrop-blur-md border transition-all ${
+          <div className={`p-2.5 sm:p-3.5 rounded-full backdrop-blur-md border transition-all ${
             isMuted 
               ? 'bg-amber-500/95 text-zinc-950 border-amber-400 shadow-xl shadow-amber-500/40' 
               : 'bg-zinc-900/80 text-zinc-200 border-zinc-700/80 hover:bg-zinc-800'
           }`}>
-            {isMuted ? <VolumeX className="w-6 h-6" /> : <Volume2 className="w-6 h-6 text-emerald-400" />}
+            {isMuted ? <VolumeX className="w-5 h-5 sm:w-6 sm:h-6" /> : <Volume2 className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-400" />}
           </div>
-          <span className="text-[11px] font-bold text-zinc-300 drop-shadow-md">
-            {isMuted ? 'Muted' : 'Sound ON'}
+          <span className="text-[10px] sm:text-[11px] font-bold text-zinc-300 drop-shadow-md">
+            {isMuted ? 'Muted' : 'Sound'}
           </span>
         </button>
 
@@ -465,84 +761,30 @@ export const ReelsPage: React.FC = () => {
         {normalizedEngine !== 'if' && (
           <button
             onClick={togglePlayPause}
-            className="p-3.5 rounded-full bg-zinc-900/80 text-zinc-200 border border-zinc-700/80 hover:bg-zinc-800 backdrop-blur-md shadow-xl active:scale-90 transition-transform"
+            className="p-2.5 sm:p-3.5 rounded-full bg-zinc-900/80 text-zinc-200 border border-zinc-700/80 hover:bg-zinc-800 backdrop-blur-md shadow-xl active:scale-90 transition-transform"
           >
-            {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 fill-current text-emerald-400" />}
+            {isPlaying ? <Pause className="w-5 h-5 sm:w-6 sm:h-6" /> : <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-current text-emerald-400" />}
           </button>
         )}
 
         {/* Navigation Buttons: Next & Previous Reel */}
-        <div className="flex flex-col gap-2 pt-2">
+        <div className="flex flex-col gap-2 pt-1">
           <button
             onClick={handlePrevReel}
-            className="p-2.5 rounded-2xl bg-zinc-900/80 hover:bg-zinc-800 text-zinc-300 border border-zinc-700/80 backdrop-blur-md active:scale-95 transition-all shadow-lg"
+            className="p-2 sm:p-2.5 rounded-2xl bg-zinc-900/80 hover:bg-zinc-800 text-zinc-300 border border-zinc-700/80 backdrop-blur-md active:scale-95 transition-all shadow-lg"
             title="Previous Reel (ArrowUp)"
           >
             <ChevronUp className="w-5 h-5" />
           </button>
           <button
             onClick={handleNextReel}
-            className="p-2.5 rounded-2xl bg-rose-500/90 hover:bg-rose-400 text-white border border-rose-400 backdrop-blur-md active:scale-95 transition-all shadow-xl shadow-rose-950/50"
-            title="Next Random Reel (ArrowDown / Space)"
+            className="p-2 sm:p-2.5 rounded-2xl bg-rose-500/90 hover:bg-rose-400 text-white border border-rose-400 backdrop-blur-md active:scale-95 transition-all shadow-xl shadow-rose-950/50"
+            title="Next Reel (ArrowDown)"
           >
             <ChevronDown className="w-5 h-5" />
           </button>
         </div>
       </div>
-
-      {/* 4. BOTTOM INFORMATION OVERLAY */}
-      {currentVideo && (
-        <div className="absolute bottom-0 left-0 right-0 z-20 p-6 md:p-8 bg-gradient-to-t from-black via-black/85 to-transparent space-y-3 text-white pointer-events-auto max-w-3xl">
-          {/* Model Profile Banner Link */}
-          {currentModel && (
-            <div 
-              onClick={handleModelClick}
-              className="inline-flex items-center gap-2.5 cursor-pointer group"
-            >
-              <span className="text-base md:text-lg font-black text-amber-400 group-hover:text-amber-300 transition-colors drop-shadow-md flex items-center gap-1.5">
-                <span>{currentModel.name}</span>
-                {currentModel.nationality && (
-                  <CountryFlag nationality={currentModel.nationality} size="xs" />
-                )}
-              </span>
-              <span className="px-2.5 py-0.5 rounded-full bg-zinc-800/90 border border-zinc-700/80 text-xs text-zinc-300 font-semibold group-hover:bg-amber-500/20 group-hover:text-amber-300 transition-colors">
-                {currentModel.role}
-              </span>
-            </div>
-          )}
-
-          {/* Video Title */}
-          <h2 className="text-base md:text-xl font-bold text-zinc-100 line-clamp-2 leading-snug drop-shadow-md pr-20">
-            {currentVideo.title}
-          </h2>
-
-          {/* Badges & Quick Player Trigger */}
-          <div className="flex items-center justify-between gap-4 pt-1 flex-wrap">
-            <div className="flex items-center gap-2.5 flex-wrap text-xs font-mono text-zinc-400">
-              {currentVideo.code && (
-                <span className="px-2.5 py-1 rounded-lg bg-zinc-900/90 border border-zinc-800 text-amber-400 font-bold shadow-sm">
-                  {currentVideo.code}
-                </span>
-              )}
-              {currentVideo.year && <span>{currentVideo.year}</span>}
-              {currentVideo.resolution && (
-                <span className="px-2 py-0.5 rounded-lg bg-purple-950/90 border border-purple-800/80 text-purple-300 font-bold shadow-sm">
-                  {currentVideo.resolution}
-                </span>
-              )}
-            </div>
-
-            <button
-              onClick={() => openVideoModal(currentVideo)}
-              className="px-4 py-2 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-200 text-xs font-bold flex items-center gap-2 transition-all active:scale-95 shadow-xl backdrop-blur-md"
-              title="Open Video in Dedicated Player Modal"
-            >
-              <Maximize2 className="w-4 h-4 text-amber-400" />
-              <span>Dedicated Player</span>
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
