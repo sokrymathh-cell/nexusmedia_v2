@@ -1040,6 +1040,7 @@ export async function copyLocalFileToProjectFolderIfNeeded(
         sourcePath: clean,
         mediaKind,
         modelName: modelName || '',
+        removeOrigin: mediaKind === 'video',
       }),
     });
     const data = await res.json();

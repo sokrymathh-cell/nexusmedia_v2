@@ -4,7 +4,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 import { exec } from 'child_process';
-import { initDatabase, pool, isUsingMockDb } from './db.js';
+import { initDatabase, pool, isUsingMockDb, ensureDefaultSettings, DEFAULT_APP_SETTINGS } from './db.js';
 import { 
   ModelRepository, 
   StudioRepository, 
@@ -739,11 +739,13 @@ app.post(
 );
 
 // Copy an existing local disk file into the project /uploads folder (used for Local PC videos & local images)
+// For Local PC video files, verifies the destination copy and removes the original source file.
 app.post('/api/uploads/copy-local', async (req, res) => {
   try {
     const rawSource = String(req.body?.sourcePath || '').trim();
     const modelName = typeof req.body?.modelName === 'string' ? req.body.modelName.trim() : '';
     const mediaKind = req.body?.mediaKind === 'video' ? 'video' : 'image';
+    const shouldRemoveOrigin = mediaKind === 'video' && req.body?.removeOrigin !== false;
 
     if (!rawSource) {
       return res.status(400).json({ success: false, error: 'sourcePath is required' });
@@ -754,6 +756,7 @@ app.post('/api/uploads/copy-local', async (req, res) => {
       return res.json({
         success: true,
         copied: false,
+        originRemoved: false,
         url: unix.startsWith('/') ? unix : `/${unix}`,
       });
     }
@@ -763,6 +766,7 @@ app.post('/api/uploads/copy-local', async (req, res) => {
       return res.json({
         success: true,
         copied: false,
+        originRemoved: false,
         url: rawSource,
       });
     }
@@ -772,16 +776,18 @@ app.post('/api/uploads/copy-local', async (req, res) => {
       return res.json({
         success: true,
         copied: false,
+        originRemoved: false,
         url: rawSource,
       });
     }
 
-    // If already inside uploadsDir, return its /uploads/... URL directly
+    // If already inside uploadsDir, return its /uploads/... URL directly without deleting it
     if (resolvedSource.startsWith(uploadsDir + path.sep)) {
       const rel = path.relative(uploadsDir, resolvedSource).replace(/\\/g, '/');
       return res.json({
         success: true,
         copied: false,
+        originRemoved: false,
         url: `/uploads/${rel}`,
       });
     }
@@ -804,15 +810,36 @@ app.post('/api/uploads/copy-local', async (req, res) => {
     const destPath = path.join(targetDir, safeName);
     fs.copyFileSync(resolvedSource, destPath);
     const relativeWebPath = path.relative(uploadsDir, destPath).replace(/\\/g, '/');
+
     try {
       await persistProjectUploadToDb(relativeWebPath, detectedMime, fs.readFileSync(destPath));
     } catch {
       // Non-fatal if DB backup write fails
     }
 
+    let originRemoved = false;
+    let originRemoveError: string | undefined;
+    if (shouldRemoveOrigin && path.resolve(resolvedSource) !== path.resolve(destPath)) {
+      try {
+        const destStat = fs.statSync(destPath);
+        if (destStat.isFile() && destStat.size === stat.size) {
+          fs.unlinkSync(resolvedSource);
+          originRemoved = true;
+        } else {
+          originRemoveError = 'Destination verification mismatch; origin file preserved';
+        }
+      } catch (unlinkErr: any) {
+        originRemoveError = unlinkErr?.message || 'Failed removing original local video file';
+        console.warn('Could not remove original local video file after copy:', unlinkErr);
+      }
+    }
+
     return res.json({
       success: true,
       copied: true,
+      originRemoved,
+      ...(originRemoved ? { removedOriginPath: resolvedSource } : {}),
+      ...(originRemoveError ? { originRemoveError } : {}),
       url: `/uploads/${relativeWebPath}`,
       relativePath: `/uploads/${relativeWebPath}`,
       fileName: safeName,
@@ -1562,6 +1589,8 @@ async function seedIfEmpty() {
       return;
     }
 
+    await ensureDefaultSettings();
+
     const modelsCountRes = await pool.query('SELECT COUNT(*)::int as count FROM models');
     if (modelsCountRes.rows[0].count === 0) {
       console.log('🌱 Database is empty. Seeding initial catalog from sample data to PostgreSQL...');
@@ -1758,16 +1787,17 @@ app.post('/api/social-links', async (req, res) => {
 });
 
 // Settings API
+const mockSettingsStore: Record<string, string> = { ...DEFAULT_APP_SETTINGS };
+
 app.get('/api/settings', async (req, res) => {
   try {
     if (isUsingMockDb()) {
-      return res.json({ app_pin: '1234', vault_pin: '5678', lock_timeout_minutes: '30' });
+      return res.json({ ...mockSettingsStore });
     }
+    await ensureDefaultSettings();
     const result = await pool.query('SELECT key, value FROM settings');
     const settingsObj: Record<string, string> = {
-      app_pin: '1234',
-      vault_pin: '5678',
-      lock_timeout_minutes: '30',
+      ...DEFAULT_APP_SETTINGS,
     };
     for (const row of result.rows) {
       if (row.key === 'settings') continue;
@@ -1783,11 +1813,16 @@ app.post('/api/settings', async (req, res) => {
   try {
     const settings = (req.body && req.body.settings && typeof req.body.settings === 'object') ? req.body.settings : (req.body || {});
     if (isUsingMockDb()) {
-      return res.json({ success: true, settings });
+      for (const [key, value] of Object.entries(settings)) {
+        if (typeof value === 'object' || value === undefined || value === null) continue;
+        mockSettingsStore[key] = String(value);
+      }
+      return res.json({ success: true, settings: { ...mockSettingsStore } });
     }
+    await ensureDefaultSettings();
     await pool.query("DELETE FROM settings WHERE key = 'settings'");
     for (const [key, value] of Object.entries(settings)) {
-      if (typeof value === 'object') continue;
+      if (typeof value === 'object' || value === undefined || value === null) continue;
       await pool.query(
         `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, CURRENT_TIMESTAMP)
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP`,
@@ -2355,6 +2390,10 @@ app.post('/api/seed', async (req, res) => {
   try {
     const modelsToSeed = req.body?.models || INITIAL_MODELS;
     const studiosToSeed = req.body?.studios || INITIAL_STUDIOS;
+
+    if (!isUsingMockDb()) {
+      await ensureDefaultSettings();
+    }
 
     for (const studio of studiosToSeed) {
       await StudioRepository.upsert(studio);

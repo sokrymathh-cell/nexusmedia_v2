@@ -5,6 +5,12 @@ dotenv.config({ override: true });
 
 const { Pool } = pg;
 
+export const DEFAULT_APP_SETTINGS: Record<string, string> = {
+  app_pin: '1234',
+  vault_pin: '5678',
+  lock_timeout_minutes: '30',
+};
+
 let mockMode = false;
 
 export function isUsingMockDb(): boolean {
@@ -26,7 +32,7 @@ const poolConfig: pg.PoolConfig = process.env.DATABASE_URL
       database: process.env.PG_DATABASE || 'nexusmedia',
       max: 20,
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 2500,
+      connectionTimeoutMillis: 5000,
     };
 
 export const pool = new Pool(poolConfig);
@@ -34,6 +40,29 @@ export const pool = new Pool(poolConfig);
 pool.on('error', (err) => {
   console.warn('[PostgreSQL] Idle client error (pool will reconnect automatically):', err.message);
 });
+
+/**
+ * Ensures the settings table exists and default application settings are inserted into PostgreSQL.
+ */
+export async function ensureDefaultSettings(queryable?: pg.Pool | pg.PoolClient): Promise<void> {
+  if (mockMode && !queryable) return;
+  const target = queryable || pool;
+
+  await target.query(`
+    CREATE TABLE IF NOT EXISTS settings (
+      key VARCHAR(100) PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  for (const [key, value] of Object.entries(DEFAULT_APP_SETTINGS)) {
+    await target.query(
+      `INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING;`,
+      [key, value]
+    );
+  }
+}
 
 /**
  * Initialize PostgreSQL tables matching application schema.
@@ -49,7 +78,7 @@ export async function initDatabase(): Promise<void> {
   let client: pg.PoolClient | undefined;
   try {
     const connectPromise = pool.connect();
-    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('PostgreSQL connection timeout (sandbox network restriction)')), 3000));
+    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('PostgreSQL connection timeout (sandbox network restriction)')), 8000));
     client = (await Promise.race([connectPromise, timeoutPromise])) as pg.PoolClient;
     
     console.log('🔗 Connected to PostgreSQL (nexusmedia)... checking & initializing tables...');
@@ -175,16 +204,7 @@ export async function initDatabase(): Promise<void> {
     `);
 
     // 8. Settings Table (stores app_pin, vault_pin, lock_timeout_minutes, etc.)
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS settings (
-        key VARCHAR(100) PRIMARY KEY,
-        value TEXT NOT NULL,
-        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    await client.query(`INSERT INTO settings (key, value) VALUES ('app_pin', '1234') ON CONFLICT (key) DO NOTHING;`);
-    await client.query(`INSERT INTO settings (key, value) VALUES ('vault_pin', '5678') ON CONFLICT (key) DO NOTHING;`);
-    await client.query(`INSERT INTO settings (key, value) VALUES ('lock_timeout_minutes', '30') ON CONFLICT (key) DO NOTHING;`);
+    await ensureDefaultSettings(client);
 
     // Add is_vaulted and is_favorite columns to models if missing
     await client.query(`ALTER TABLE models ADD COLUMN IF NOT EXISTS is_vaulted BOOLEAN DEFAULT false;`);

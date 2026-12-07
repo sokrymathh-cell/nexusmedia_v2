@@ -49,6 +49,7 @@ import {
   captureVideoCoverAndDuration,
   persistCoverForVideoSource,
   resolveVideoCoverUrl,
+  pickLocalFileViaNativeDialog,
   ProjectUploadFile
 } from '../utils/helpers';
 import { VideoCard } from '../components/VideoCard';
@@ -555,13 +556,52 @@ export const ModelDetailPage: React.FC = () => {
     }
   };
 
-  const handleBrowseSingleRowVideo = (rowId: string) => {
+  const handleBrowseSingleRowVideo = async (rowId: string) => {
     activeBrowseVideoRowIdRef.current = rowId;
     const targetRow = videoRows.find(r => r.id === rowId);
     if (targetRow?.videoType === 'Database') {
       setDbUploadError(null);
       singleRowDbVideoFileInputRef.current?.click();
       return;
+    }
+
+    if (targetRow?.videoType === 'Local PC') {
+      const nativePicked = await pickLocalFileViaNativeDialog({
+        title: 'Select Local PC Video File',
+        type: 'video',
+      });
+      if (nativePicked.success && nativePicked.filePath) {
+        const cleanTitle = (nativePicked.fileName || nativePicked.filePath.split(/[\\/]/).pop() || '')
+          .replace(/\.[^/.]+$/, '');
+        setVideoRows(prev => prev.map(r => {
+          if (r.id !== rowId) return r;
+          return {
+            ...r,
+            url: nativePicked.filePath!,
+            videoType: 'Local PC',
+            title: r.title.trim() ? r.title : cleanTitle,
+          };
+        }));
+        try {
+          const { coverDataUrl, duration } = await captureVideoCoverAndDuration(nativePicked.filePath, 'Local PC');
+          if (coverDataUrl || duration) {
+            setVideoRows(prev => prev.map(r => {
+              if (r.id !== rowId) return r;
+              return {
+                ...r,
+                thumbnailUrl: r.thumbnailUrl.trim() ? r.thumbnailUrl : (coverDataUrl || r.thumbnailUrl),
+                duration: duration || r.duration,
+              };
+            }));
+          }
+        } catch {
+          // Non-fatal if preview extraction fails
+        }
+        return;
+      }
+      if (nativePicked.cancelled) {
+        return;
+      }
     }
 
     singleRowVideoFileInputRef.current?.click();
@@ -2940,6 +2980,11 @@ export const ModelDetailPage: React.FC = () => {
                       <option value="IF">IF (Iframe Embed)</option>
                       <option value="M3U8">M3U8 (HLS Stream)</option>
                     </select>
+                    {row.videoType === 'Local PC' && (
+                      <p className="text-[10px] text-amber-400/90 leading-snug">
+                        Local PC file will be copied to project folder and original file removed on save.
+                      </p>
+                    )}
                   </div>
 
                   {/* Duration */}
