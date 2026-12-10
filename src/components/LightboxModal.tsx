@@ -230,13 +230,6 @@ export const LightboxModal: React.FC = () => {
               blurMode ? 'blur-active-media' : ''
             }`}
           />
-
-          {/* Bottom Caption Pill */}
-          {currentPhoto.description && (
-            <p className="mt-3 text-xs sm:text-sm text-zinc-200 text-center max-w-xl bg-zinc-950/85 px-5 py-2 rounded-full border border-zinc-800 backdrop-blur-md shadow-xl pointer-events-none font-medium">
-              {currentPhoto.description}
-            </p>
-          )}
         </div>
       </div>
 
