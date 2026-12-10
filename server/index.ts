@@ -4,7 +4,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 import { exec } from 'child_process';
-import { initDatabase, pool, isUsingMockDb, ensureDefaultSettings, DEFAULT_APP_SETTINGS } from './db.js';
+import { initDatabase, pool, isUsingMockDb } from './db.js';
 import { 
   ModelRepository, 
   StudioRepository, 
@@ -1589,8 +1589,6 @@ async function seedIfEmpty() {
       return;
     }
 
-    await ensureDefaultSettings();
-
     const modelsCountRes = await pool.query('SELECT COUNT(*)::int as count FROM models');
     if (modelsCountRes.rows[0].count === 0) {
       console.log('🌱 Database is empty. Seeding initial catalog from sample data to PostgreSQL...');
@@ -1783,55 +1781,6 @@ app.post('/api/social-links', async (req, res) => {
     res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// Settings API
-const mockSettingsStore: Record<string, string> = { ...DEFAULT_APP_SETTINGS };
-
-app.get('/api/settings', async (req, res) => {
-  try {
-    if (isUsingMockDb()) {
-      return res.json({ ...mockSettingsStore });
-    }
-    await ensureDefaultSettings();
-    const result = await pool.query('SELECT key, value FROM settings');
-    const settingsObj: Record<string, string> = {
-      ...DEFAULT_APP_SETTINGS,
-    };
-    for (const row of result.rows) {
-      if (row.key === 'settings') continue;
-      settingsObj[row.key] = row.value;
-    }
-    return res.json(settingsObj);
-  } catch (err: any) {
-    return res.status(500).json({ error: err?.message || 'Failed to fetch settings' });
-  }
-});
-
-app.post('/api/settings', async (req, res) => {
-  try {
-    const settings = (req.body && req.body.settings && typeof req.body.settings === 'object') ? req.body.settings : (req.body || {});
-    if (isUsingMockDb()) {
-      for (const [key, value] of Object.entries(settings)) {
-        if (typeof value === 'object' || value === undefined || value === null) continue;
-        mockSettingsStore[key] = String(value);
-      }
-      return res.json({ success: true, settings: { ...mockSettingsStore } });
-    }
-    await ensureDefaultSettings();
-    await pool.query("DELETE FROM settings WHERE key = 'settings'");
-    for (const [key, value] of Object.entries(settings)) {
-      if (typeof value === 'object' || value === undefined || value === null) continue;
-      await pool.query(
-        `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, CURRENT_TIMESTAMP)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP`,
-        [key, String(value)]
-      );
-    }
-    return res.json({ success: true });
-  } catch (err: any) {
-    return res.status(500).json({ success: false, error: err?.message || 'Failed to update settings' });
   }
 });
 
@@ -2390,10 +2339,6 @@ app.post('/api/seed', async (req, res) => {
   try {
     const modelsToSeed = req.body?.models || INITIAL_MODELS;
     const studiosToSeed = req.body?.studios || INITIAL_STUDIOS;
-
-    if (!isUsingMockDb()) {
-      await ensureDefaultSettings();
-    }
 
     for (const studio of studiosToSeed) {
       await StudioRepository.upsert(studio);

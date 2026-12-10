@@ -20,7 +20,6 @@ import { DeleteModelDialog } from './components/DeleteModelDialog';
 import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
 import { AppLockModal } from './components/AppLockModal';
 import { VaultUnlockModal } from './components/VaultUnlockModal';
-import { SettingsModal } from './components/SettingsModal';
 
 const AppContent: React.FC = () => {
   const { currentRoute } = useApp();
@@ -80,7 +79,6 @@ const AppContent: React.FC = () => {
       <ConfirmDeleteDialog />
       <AppLockModal />
       <VaultUnlockModal />
-      <SettingsModal />
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Film, 
   Play, 
@@ -23,7 +23,12 @@ import {
   HardDrive,
   Loader2,
   Camera,
-  FolderOpen
+  FolderOpen,
+  Star,
+  Shield,
+  MoreVertical,
+  Copy,
+  Check
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Video } from '../types';
@@ -57,7 +62,11 @@ export const VideosPage: React.FC = () => {
     addVideosToModel,
     updateVideo,
     deleteVideo,
-    openConfirmDelete
+    openConfirmDelete,
+    toggleVideoFavorite,
+    toggleVideoVault,
+    vaultUnlocked,
+    openVaultModal
   } = useApp();
 
   // Filter and Layout states
@@ -109,6 +118,31 @@ export const VideosPage: React.FC = () => {
   const editDbVideoFileInputRef = useRef<HTMLInputElement>(null);
   const editVideoThumbnailInputRef = useRef<HTMLInputElement>(null);
   const [projectFolderTarget, setProjectFolderTarget] = useState<'add' | 'edit' | null>(null);
+  const [openMenuVideoKey, setOpenMenuVideoKey] = useState<string | null>(null);
+  const [copiedVideoId, setCopiedVideoId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openMenuVideoKey) return;
+    const handleClose = () => setOpenMenuVideoKey(null);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuVideoKey(null);
+    };
+    window.addEventListener('click', handleClose);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('click', handleClose);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuVideoKey]);
+
+  const handleCopyVideoPath = (e: React.MouseEvent, video: Video) => {
+    e.stopPropagation();
+    if (video.url) {
+      navigator.clipboard.writeText(video.url);
+      setCopiedVideoId(video.id);
+      setTimeout(() => setCopiedVideoId(null), 2000);
+    }
+  };
 
   // Toggle browser fullscreen
   const togglePageFullscreen = () => {
@@ -1464,8 +1498,10 @@ export const VideosPage: React.FC = () => {
           </button>
 
           {models
-            .filter((m) => m.videos && m.videos.length > 0)
-            .map((m) => (
+            .filter((m) => (vaultUnlocked || !m.isVaulted) && m.videos && m.videos.some((v) => vaultUnlocked || !v.isVaulted))
+            .map((m) => {
+              const count = vaultUnlocked ? m.videos.length : m.videos.filter((v) => !v.isVaulted).length;
+              return (
               <button
                 key={m.id}
                 onClick={() => setSelectedModelId(selectedModelId === m.id ? 'all' : m.id)}
@@ -1482,9 +1518,10 @@ export const VideosPage: React.FC = () => {
                   className="w-4 h-4 rounded-full object-cover"
                 />
                 <span>{m.name}</span>
-                <span className="text-[10px] opacity-70">({m.videos.length})</span>
+                <span className="text-[10px] opacity-70">({count})</span>
               </button>
-            ))}
+              );
+            })}
         </div>
       </div>
 
@@ -1493,26 +1530,34 @@ export const VideosPage: React.FC = () => {
         <div>
           {/* 1. Standard 3-Column Grid — portrait photo style */}
           {viewLayout === 'grid' && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
               {filteredVideos.map((video) => {
                 const isDb = video.videoType === 'Database' || isDatabaseVideoUrl(video.url);
+                const menuKey = `grid-${video.id}`;
+                const isMenuOpen = openMenuVideoKey === menuKey;
                 return (
                 <div
                   key={video.id}
-                  className="group relative rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800/80 cursor-pointer aspect-[3/4] shadow-lg hover:shadow-2xl hover:border-amber-500/50 transition-all duration-300 hover:-translate-y-1"
+                  className={`group relative rounded-2xl bg-zinc-900 border cursor-pointer aspect-[3/4] shadow-lg hover:shadow-2xl transition-all duration-300 hover:-translate-y-1 ${
+                    isMenuOpen ? 'z-30 overflow-visible' : 'overflow-hidden'
+                  } ${
+                    video.isVaulted
+                      ? 'border-emerald-500/60 hover:border-emerald-400'
+                      : 'border-zinc-800/80 hover:border-amber-500/50'
+                  }`}
                 >
                   <img
                     src={resolveVideoCoverUrl(video)}
                     alt={video.title}
                     referrerPolicy="no-referrer"
                     onClick={() => openVideoPlayer(video)}
-                    className={`w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-105 ${blurMode ? 'blur-active-media' : ''}`}
+                    className={`w-full h-full rounded-2xl object-cover object-center transition-transform duration-500 group-hover:scale-105 ${blurMode ? 'blur-active-media' : ''}`}
                     loading="lazy"
                   />
 
-                  {/* Top badges */}
-                  <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none z-10">
-                    <div className="flex items-center gap-1.5 pointer-events-auto">
+                  {/* Top badges & 3-Dot Action Menu */}
+                  <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none z-20">
+                    <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
                       <button
                         onClick={(e) => { e.stopPropagation(); openVideoPlayer(video); }}
                         className="px-2.5 py-1 rounded-lg bg-zinc-950/90 hover:bg-amber-500 text-amber-400 hover:text-zinc-950 border border-amber-500/40 font-mono text-[10px] font-bold flex items-center gap-1.5 shadow-md backdrop-blur-sm transition-all"
@@ -1526,36 +1571,137 @@ export const VideosPage: React.FC = () => {
                           <span>DB</span>
                         </span>
                       )}
-                    </div>
-                    <div className="flex items-center gap-1.5 pointer-events-auto">
-                      {video.resolution && (
-                        <span className="px-2 py-0.5 rounded-md bg-zinc-950/80 backdrop-blur-md border border-zinc-700/60 text-[10px] font-bold text-zinc-300 shadow-sm">
-                          {video.resolution}
+                      {video.isFavorite && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-400 text-[10px] font-bold shadow-md flex items-center">
+                          <Star className="w-3 h-3 fill-amber-400" />
                         </span>
                       )}
+                      {video.isVaulted && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/60 text-emerald-400 text-[10px] font-bold shadow-md flex items-center">
+                          <Shield className="w-3 h-3 fill-emerald-400/20" />
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="pointer-events-auto relative" onClick={(e) => e.stopPropagation()}>
                       <button
-                        onClick={(e) => { e.stopPropagation(); openEditVideoModal(video); }}
-                        className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-cyan-500 border border-zinc-700/80 text-zinc-300 hover:text-zinc-950 shadow-md opacity-0 group-hover:opacity-100 transition-all"
-                        title="Edit Video"
-                      >
-                        <Edit3 className="w-3 h-3" />
-                      </button>
-                      <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          openConfirmDelete({
-                            title: 'Delete Video?',
-                            message: 'This will remove the video from the catalog and delete its uploaded file from the project folder.',
-                            itemName: video.title,
-                            fileUrl: video.url,
-                            onConfirm: () => deleteVideo(video.id, video.modelId),
-                          });
+                          setOpenMenuVideoKey((prev) => (prev === menuKey ? null : menuKey));
                         }}
-                        className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-rose-600 border border-zinc-700/80 text-zinc-300 hover:text-white shadow-md opacity-0 group-hover:opacity-100 transition-all"
-                        title="Delete Video"
+                        className={`p-1.5 rounded-lg border transition-all shadow-md cursor-pointer ${
+                          isMenuOpen
+                            ? 'bg-zinc-800 border-amber-500/60 text-white'
+                            : 'bg-zinc-950/90 hover:bg-zinc-800 border-zinc-700/80 text-zinc-200 hover:text-white'
+                        }`}
+                        title="Video actions"
                       >
-                        <Trash2 className="w-3 h-3" />
+                        <MoreVertical className="w-4 h-4" />
                       </button>
+
+                      {isMenuOpen && (
+                        <div className="absolute right-0 top-9 w-44 sm:w-48 py-1.5 rounded-xl bg-zinc-950/95 backdrop-blur-xl border border-zinc-700/90 shadow-2xl z-40 flex flex-col text-left">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleVideoFavorite(video.id, video.modelId);
+                              setOpenMenuVideoKey(null);
+                            }}
+                            className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-amber-300 transition-colors cursor-pointer"
+                          >
+                            <Star className={`w-3.5 h-3.5 ${video.isFavorite ? 'fill-amber-400 text-amber-400' : 'text-amber-400'}`} />
+                            <span>{video.isFavorite ? 'Remove Favorite' : 'Add to Favorites'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuVideoKey(null);
+                              if (!vaultUnlocked) {
+                                openVaultModal();
+                              } else {
+                                toggleVideoVault(video.id, video.modelId);
+                              }
+                            }}
+                            className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-emerald-300 transition-colors cursor-pointer"
+                          >
+                            <Shield className={`w-3.5 h-3.5 ${video.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : 'text-emerald-400'}`} />
+                            <span>
+                              {!vaultUnlocked
+                                ? 'Unlock Vault'
+                                : video.isVaulted
+                                ? 'Remove from Vault'
+                                : 'Add to Vault'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuVideoKey(null);
+                              openVideoPlayer(video);
+                            }}
+                            className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-amber-300 transition-colors cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current text-amber-400" />
+                            <span>Play Video</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuVideoKey(null);
+                              openEditVideoModal(video);
+                            }}
+                            className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-cyan-300 transition-colors cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5 text-cyan-400" />
+                            <span>Edit Video</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              handleCopyVideoPath(e, video);
+                              setOpenMenuVideoKey(null);
+                            }}
+                            className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-white transition-colors cursor-pointer"
+                          >
+                            {copiedVideoId === video.id ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 text-zinc-400" />
+                            )}
+                            <span>{copiedVideoId === video.id ? 'Copied!' : 'Copy Video URL'}</span>
+                          </button>
+
+                          <div className="my-1 border-t border-zinc-800" />
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuVideoKey(null);
+                              openConfirmDelete({
+                                title: 'Delete Video?',
+                                message: 'This will remove the video from the catalog and delete its uploaded file from the project folder.',
+                                itemName: video.title,
+                                fileUrl: video.url,
+                                onConfirm: () => deleteVideo(video.id, video.modelId),
+                              });
+                            }}
+                            className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-rose-400 hover:bg-rose-500/15 hover:text-rose-300 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete Video</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1577,7 +1723,7 @@ export const VideosPage: React.FC = () => {
                   {/* Bottom hover info */}
                   <div
                     onClick={() => openVideoPlayer(video)}
-                    className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-zinc-950/30 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-4 cursor-pointer"
+                    className="absolute inset-0 rounded-2xl bg-gradient-to-t from-zinc-950/90 via-zinc-950/30 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-4 cursor-pointer"
                   >
                     {video.modelName && (
                       <div className="text-xs font-bold text-amber-400">{video.modelName}</div>
@@ -1601,22 +1747,30 @@ export const VideosPage: React.FC = () => {
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
               {filteredVideos.map((video) => {
                 const isDb = video.videoType === 'Database' || isDatabaseVideoUrl(video.url);
+                const menuKey = `compact-${video.id}`;
+                const isMenuOpen = openMenuVideoKey === menuKey;
                 return (
                 <div
                   key={video.id}
-                  className="group relative rounded-xl overflow-hidden bg-zinc-900 border border-zinc-800/80 cursor-pointer aspect-[3/4] shadow-md hover:shadow-xl hover:border-amber-500/50 transition-all duration-300 hover:-translate-y-0.5"
+                  className={`group relative rounded-xl bg-zinc-900 border cursor-pointer aspect-[3/4] shadow-md hover:shadow-xl transition-all duration-300 hover:-translate-y-0.5 ${
+                    isMenuOpen ? 'z-30 overflow-visible' : 'overflow-hidden'
+                  } ${
+                    video.isVaulted
+                      ? 'border-emerald-500/60 hover:border-emerald-400'
+                      : 'border-zinc-800/80 hover:border-amber-500/50'
+                  }`}
                 >
                   <img
                     src={resolveVideoCoverUrl(video)}
                     alt={video.title}
                     referrerPolicy="no-referrer"
                     onClick={() => openVideoPlayer(video)}
-                    className={`w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-105 ${blurMode ? 'blur-active-media' : ''}`}
+                    className={`w-full h-full rounded-xl object-cover object-center transition-transform duration-500 group-hover:scale-105 ${blurMode ? 'blur-active-media' : ''}`}
                     loading="lazy"
                   />
 
-                  {/* Code badge top-left */}
-                  <div className="absolute top-2 left-2 flex items-center gap-1 pointer-events-none z-10">
+                  {/* Code & status badges top-left */}
+                  <div className="absolute top-2 left-2 flex items-center gap-1 pointer-events-none z-10 flex-wrap max-w-[calc(100%-2.75rem)]">
                     <span className="px-2 py-0.5 rounded-md bg-zinc-950/90 text-amber-400 border border-amber-500/40 font-mono text-[9px] font-bold flex items-center gap-1 backdrop-blur-sm shadow-sm">
                       <Play className="w-2.5 h-2.5 fill-amber-400" />
                       <span>{video.code || 'VID'}</span>
@@ -1625,6 +1779,16 @@ export const VideosPage: React.FC = () => {
                       <span className="px-1.5 py-0.5 rounded bg-emerald-500/90 text-zinc-950 text-[9px] font-bold flex items-center gap-0.5 shadow-sm">
                         <Database className="w-2.5 h-2.5" />
                         <span>DB</span>
+                      </span>
+                    )}
+                    {video.isFavorite && (
+                      <span className="px-1 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-400 shadow-sm flex items-center">
+                        <Star className="w-2.5 h-2.5 fill-amber-400" />
+                      </span>
+                    )}
+                    {video.isVaulted && (
+                      <span className="px-1 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/60 text-emerald-400 shadow-sm flex items-center">
+                        <Shield className="w-2.5 h-2.5 fill-emerald-400/20" />
                       </span>
                     )}
                   </div>
@@ -1645,7 +1809,7 @@ export const VideosPage: React.FC = () => {
 
                   <div
                     onClick={() => openVideoPlayer(video)}
-                    className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-zinc-950/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-2.5 cursor-pointer"
+                    className="absolute inset-0 rounded-xl bg-gradient-to-t from-zinc-950/90 via-zinc-950/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-2.5 cursor-pointer"
                   >
                     <p className="text-[11px] text-zinc-200 font-semibold line-clamp-2">{video.title}</p>
                     {video.modelName && (
@@ -1653,29 +1817,126 @@ export const VideosPage: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Edit/Delete on hover top-right */}
-                  <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-all z-20">
+                  {/* Three-Dot Action Menu on top-right */}
+                  <div className="absolute top-2 right-2 z-20" onClick={(e) => e.stopPropagation()}>
                     <button
-                      onClick={(e) => { e.stopPropagation(); openEditVideoModal(video); }}
-                      className="p-1 rounded bg-zinc-950/90 hover:bg-cyan-500 border border-zinc-700/60 text-zinc-300 hover:text-zinc-950 shadow-sm transition-all"
-                    >
-                      <Edit3 className="w-2.5 h-2.5" />
-                    </button>
-                    <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        openConfirmDelete({
-                          title: 'Delete Video?',
-                          message: 'This will remove the video from the catalog and delete its uploaded file from the project folder.',
-                          itemName: video.title,
-                          fileUrl: video.url,
-                          onConfirm: () => deleteVideo(video.id, video.modelId),
-                        });
+                        setOpenMenuVideoKey((prev) => (prev === menuKey ? null : menuKey));
                       }}
-                      className="p-1 rounded bg-zinc-950/90 hover:bg-rose-600 border border-zinc-700/60 text-zinc-300 hover:text-white shadow-sm transition-all"
+                      className={`p-1 rounded-lg border shadow-sm transition-all cursor-pointer ${
+                        isMenuOpen
+                          ? 'bg-zinc-800 border-amber-500/60 text-white'
+                          : 'bg-zinc-950/90 hover:bg-zinc-800 border-zinc-700/70 text-zinc-200 hover:text-white'
+                      }`}
+                      title="Video actions"
                     >
-                      <Trash2 className="w-2.5 h-2.5" />
+                      <MoreVertical className="w-3.5 h-3.5" />
                     </button>
+
+                    {isMenuOpen && (
+                      <div className="absolute right-0 top-8 w-44 py-1.5 rounded-xl bg-zinc-950/95 backdrop-blur-xl border border-zinc-700/90 shadow-2xl z-40 flex flex-col text-left">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleVideoFavorite(video.id, video.modelId);
+                            setOpenMenuVideoKey(null);
+                          }}
+                          className="w-full px-3 py-1.5 text-xs font-medium flex items-center gap-2 text-zinc-200 hover:bg-zinc-800/80 hover:text-amber-300 transition-colors cursor-pointer"
+                        >
+                          <Star className={`w-3.5 h-3.5 ${video.isFavorite ? 'fill-amber-400 text-amber-400' : 'text-amber-400'}`} />
+                          <span>{video.isFavorite ? 'Remove Favorite' : 'Add to Favorites'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenMenuVideoKey(null);
+                            if (!vaultUnlocked) {
+                              openVaultModal();
+                            } else {
+                              toggleVideoVault(video.id, video.modelId);
+                            }
+                          }}
+                          className="w-full px-3 py-1.5 text-xs font-medium flex items-center gap-2 text-zinc-200 hover:bg-zinc-800/80 hover:text-emerald-300 transition-colors cursor-pointer"
+                        >
+                          <Shield className={`w-3.5 h-3.5 ${video.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : 'text-emerald-400'}`} />
+                          <span>
+                            {!vaultUnlocked
+                              ? 'Unlock Vault'
+                              : video.isVaulted
+                              ? 'Remove from Vault'
+                              : 'Add to Vault'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenMenuVideoKey(null);
+                            openVideoPlayer(video);
+                          }}
+                          className="w-full px-3 py-1.5 text-xs font-medium flex items-center gap-2 text-zinc-200 hover:bg-zinc-800/80 hover:text-amber-300 transition-colors cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current text-amber-400" />
+                          <span>Play Video</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenMenuVideoKey(null);
+                            openEditVideoModal(video);
+                          }}
+                          className="w-full px-3 py-1.5 text-xs font-medium flex items-center gap-2 text-zinc-200 hover:bg-zinc-800/80 hover:text-cyan-300 transition-colors cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-cyan-400" />
+                          <span>Edit Video</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            handleCopyVideoPath(e, video);
+                            setOpenMenuVideoKey(null);
+                          }}
+                          className="w-full px-3 py-1.5 text-xs font-medium flex items-center gap-2 text-zinc-200 hover:bg-zinc-800/80 hover:text-white transition-colors cursor-pointer"
+                        >
+                          {copiedVideoId === video.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5 text-zinc-400" />
+                          )}
+                          <span>{copiedVideoId === video.id ? 'Copied!' : 'Copy Video URL'}</span>
+                        </button>
+
+                        <div className="my-1 border-t border-zinc-800" />
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenMenuVideoKey(null);
+                            openConfirmDelete({
+                              title: 'Delete Video?',
+                              message: 'This will remove the video from the catalog and delete its uploaded file from the project folder.',
+                              itemName: video.title,
+                              fileUrl: video.url,
+                              onConfirm: () => deleteVideo(video.id, video.modelId),
+                            });
+                          }}
+                          className="w-full px-3 py-1.5 text-xs font-medium flex items-center gap-2 text-rose-400 hover:bg-rose-500/15 hover:text-rose-300 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete Video</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
                 );
@@ -1689,24 +1950,36 @@ export const VideosPage: React.FC = () => {
               {filteredVideos.map((video) => {
                 const isDb = video.videoType === 'Database' || isDatabaseVideoUrl(video.url);
                 const isLocal = !isDb && isLocalPcPath(video.url);
+                const menuKey = `wide-${video.id}`;
+                const isMenuOpen = openMenuVideoKey === menuKey;
                 return (
                 <div
                   key={video.id}
-                  className="group relative rounded-3xl bg-zinc-900/80 border border-zinc-800/80 overflow-hidden shadow-xl hover:shadow-2xl hover:border-emerald-500/40 transition-all duration-300"
+                  className={`group relative rounded-3xl bg-zinc-900/80 border shadow-xl hover:shadow-2xl transition-all duration-300 ${
+                    isMenuOpen ? 'z-30 overflow-visible' : 'overflow-hidden'
+                  } ${
+                    video.isVaulted
+                      ? 'border-emerald-500/60 hover:border-emerald-400'
+                      : 'border-zinc-800/80 hover:border-emerald-500/40'
+                  }`}
                 >
                   <div
                     onClick={() => openVideoPlayer(video)}
-                    className="relative w-full aspect-video bg-zinc-950 overflow-hidden cursor-pointer"
+                    className={`relative w-full aspect-video bg-zinc-950 cursor-pointer ${
+                      isMenuOpen ? 'overflow-visible rounded-t-3xl' : 'overflow-hidden'
+                    }`}
                   >
                     <img
                       src={resolveVideoCoverUrl(video)}
                       alt={video.title}
                       referrerPolicy="no-referrer"
                       className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-700 ${
+                        isMenuOpen ? 'rounded-t-3xl' : ''
+                      } ${
                         blurMode ? 'blur-active-media' : ''
                       }`}
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/20 to-transparent" />
+                    <div className={`absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/20 to-transparent ${isMenuOpen ? 'rounded-t-3xl' : ''}`} />
                     
                     {/* Play button */}
                     <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
@@ -1716,7 +1989,7 @@ export const VideosPage: React.FC = () => {
                     </div>
 
                     {/* Video ID / Code Badge & Resolution */}
-                    <div className="absolute top-4 left-4 z-10 flex items-center gap-2">
+                    <div className="absolute top-4 left-4 z-10 flex items-center gap-2 flex-wrap max-w-[calc(100%-4.5rem)]">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1742,35 +2015,140 @@ export const VideosPage: React.FC = () => {
                           <span>Local PC</span>
                         </span>
                       )}
+
+                      {video.isFavorite && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-400 text-[10px] font-bold shadow-md flex items-center">
+                          <Star className="w-3 h-3 fill-amber-400" />
+                        </span>
+                      )}
+
+                      {video.isVaulted && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/60 text-emerald-400 text-[10px] font-bold shadow-md flex items-center">
+                          <Shield className="w-3 h-3 fill-emerald-400/20" />
+                        </span>
+                      )}
                     </div>
 
-                    <div className="absolute top-4 right-4 flex items-center gap-1.5">
+                    {/* Three-Dot Action Menu Top Right */}
+                    <div className="absolute top-4 right-4 z-20" onClick={(e) => e.stopPropagation()}>
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          openEditVideoModal(video);
+                          setOpenMenuVideoKey((prev) => (prev === menuKey ? null : menuKey));
                         }}
-                        className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-cyan-500 text-zinc-300 hover:text-zinc-950 border border-zinc-700/80 shadow-md cursor-pointer transition-all"
-                        title="Edit Video Details"
+                        className={`p-1.5 rounded-lg border shadow-md cursor-pointer transition-all ${
+                          isMenuOpen
+                            ? 'bg-zinc-800 border-emerald-500/60 text-white'
+                            : 'bg-zinc-950/90 hover:bg-zinc-800 border-zinc-700/80 text-zinc-200 hover:text-white'
+                        }`}
+                        title="Video actions"
                       >
-                        <Edit3 className="w-3.5 h-3.5" />
+                        <MoreVertical className="w-4 h-4" />
                       </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openConfirmDelete({
-                            title: 'Delete Video?',
-                            message: 'This will remove the video from the catalog and delete its uploaded file from the project folder.',
-                            itemName: video.title,
-                            fileUrl: video.url,
-                            onConfirm: () => deleteVideo(video.id, video.modelId),
-                          });
-                        }}
-                        className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-rose-600 text-zinc-300 hover:text-white border border-zinc-700/80 shadow-md cursor-pointer transition-all"
-                        title="Delete Video"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+
+                      {isMenuOpen && (
+                        <div className="absolute right-0 top-9 w-48 py-1.5 rounded-xl bg-zinc-950/95 backdrop-blur-xl border border-zinc-700/90 shadow-2xl z-40 flex flex-col text-left">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleVideoFavorite(video.id, video.modelId);
+                              setOpenMenuVideoKey(null);
+                            }}
+                            className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-amber-300 transition-colors cursor-pointer"
+                          >
+                            <Star className={`w-3.5 h-3.5 ${video.isFavorite ? 'fill-amber-400 text-amber-400' : 'text-amber-400'}`} />
+                            <span>{video.isFavorite ? 'Remove Favorite' : 'Add to Favorites'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuVideoKey(null);
+                              if (!vaultUnlocked) {
+                                openVaultModal();
+                              } else {
+                                toggleVideoVault(video.id, video.modelId);
+                              }
+                            }}
+                            className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-emerald-300 transition-colors cursor-pointer"
+                          >
+                            <Shield className={`w-3.5 h-3.5 ${video.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : 'text-emerald-400'}`} />
+                            <span>
+                              {!vaultUnlocked
+                                ? 'Unlock Vault'
+                                : video.isVaulted
+                                ? 'Remove from Vault'
+                                : 'Add to Vault'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuVideoKey(null);
+                              openVideoPlayer(video);
+                            }}
+                            className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-emerald-300 transition-colors cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current text-emerald-400" />
+                            <span>Play Video</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuVideoKey(null);
+                              openEditVideoModal(video);
+                            }}
+                            className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-cyan-300 transition-colors cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5 text-cyan-400" />
+                            <span>Edit Video</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              handleCopyVideoPath(e, video);
+                              setOpenMenuVideoKey(null);
+                            }}
+                            className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-white transition-colors cursor-pointer"
+                          >
+                            {copiedVideoId === video.id ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 text-zinc-400" />
+                            )}
+                            <span>{copiedVideoId === video.id ? 'Copied!' : 'Copy Video URL'}</span>
+                          </button>
+
+                          <div className="my-1 border-t border-zinc-800" />
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuVideoKey(null);
+                              openConfirmDelete({
+                                title: 'Delete Video?',
+                                message: 'This will remove the video from the catalog and delete its uploaded file from the project folder.',
+                                itemName: video.title,
+                                fileUrl: video.url,
+                                onConfirm: () => deleteVideo(video.id, video.modelId),
+                              });
+                            }}
+                            className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-rose-400 hover:bg-rose-500/15 hover:text-rose-300 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete Video</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     <div className="absolute bottom-4 right-4 px-2.5 py-1 rounded-md bg-zinc-950/90 border border-zinc-700/60 text-zinc-200 font-bold text-xs flex items-center gap-1.5">
@@ -1803,6 +2181,36 @@ export const VideosPage: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleVideoFavorite(video.id, video.modelId)}
+                        className={`p-2 rounded-xl border transition-all cursor-pointer ${
+                          video.isFavorite
+                            ? 'bg-amber-500/20 border-amber-500/50 text-amber-400'
+                            : 'bg-zinc-800 border-transparent text-zinc-400 hover:text-amber-400'
+                        }`}
+                        title={video.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
+                      >
+                        <Star className={`w-4 h-4 ${video.isFavorite ? 'fill-amber-400 text-amber-400' : ''}`} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!vaultUnlocked) {
+                            openVaultModal();
+                          } else {
+                            toggleVideoVault(video.id, video.modelId);
+                          }
+                        }}
+                        className={`p-2 rounded-xl border transition-all cursor-pointer ${
+                          video.isVaulted
+                            ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400'
+                            : 'bg-zinc-800 border-transparent text-zinc-400 hover:text-emerald-400'
+                        }`}
+                        title={!vaultUnlocked ? 'Unlock Vault' : video.isVaulted ? 'Remove from Vault' : 'Add to Vault'}
+                      >
+                        <Shield className={`w-4 h-4 ${video.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : ''}`} />
+                      </button>
                       <button
                         onClick={() => openEditVideoModal(video)}
                         className="p-2 rounded-xl bg-zinc-800 hover:bg-cyan-500 hover:text-zinc-950 text-cyan-400 text-xs font-bold transition-all cursor-pointer"
@@ -1927,6 +2335,36 @@ export const VideosPage: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-2 self-end sm:self-center">
+                    <button
+                      type="button"
+                      onClick={() => toggleVideoFavorite(video.id, video.modelId)}
+                      className={`p-2 rounded-xl border transition-all cursor-pointer ${
+                        video.isFavorite
+                          ? 'bg-amber-500/20 border-amber-500/50 text-amber-400'
+                          : 'bg-zinc-800 border-transparent text-zinc-400 hover:text-amber-400'
+                      }`}
+                      title={video.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
+                    >
+                      <Star className={`w-3.5 h-3.5 ${video.isFavorite ? 'fill-amber-400 text-amber-400' : ''}`} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!vaultUnlocked) {
+                          openVaultModal();
+                        } else {
+                          toggleVideoVault(video.id, video.modelId);
+                        }
+                      }}
+                      className={`p-2 rounded-xl border transition-all cursor-pointer ${
+                        video.isVaulted
+                          ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400'
+                          : 'bg-zinc-800 border-transparent text-zinc-400 hover:text-emerald-400'
+                      }`}
+                      title={!vaultUnlocked ? 'Unlock Vault' : video.isVaulted ? 'Remove from Vault' : 'Add to Vault'}
+                    >
+                      <Shield className={`w-3.5 h-3.5 ${video.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : ''}`} />
+                    </button>
                     <button
                       onClick={() => openEditVideoModal(video)}
                       className="p-2 rounded-xl bg-zinc-800 hover:bg-cyan-500 text-cyan-400 hover:text-zinc-950 font-bold text-xs transition-all cursor-pointer"

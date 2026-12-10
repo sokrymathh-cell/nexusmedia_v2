@@ -35,6 +35,30 @@ export const Sidebar: React.FC = () => {
     openVaultModal
   } = useApp();
 
+  const vaultItemsCount =
+    models.filter((m) => Boolean(m.isVaulted)).length +
+    models.reduce((acc, m) => acc + (m.videos || []).filter((v) => Boolean(v.isVaulted)).length, 0) +
+    models.reduce((acc, m) => acc + (m.photos || []).filter((p) => Boolean(p.isVaulted)).length, 0);
+
+  const favoriteItemsCount =
+    models.filter((m) => Boolean(m.isFavorite) && (vaultUnlocked || !m.isVaulted)).length +
+    models.reduce(
+      (acc, m) =>
+        acc +
+        (m.videos || []).filter(
+          (v) => Boolean(v.isFavorite) && (vaultUnlocked || (!m.isVaulted && !v.isVaulted))
+        ).length,
+      0
+    ) +
+    models.reduce(
+      (acc, m) =>
+        acc +
+        (m.photos || []).filter(
+          (p) => Boolean(p.isFavorite) && (vaultUnlocked || (!m.isVaulted && !p.isVaulted))
+        ).length,
+      0
+    );
+
   const navItems = [
     { 
       id: 'home' as NavRoute, 
@@ -57,7 +81,7 @@ export const Sidebar: React.FC = () => {
       label: 'Actors & Models', 
       icon: Users,
       tableName: 'models',
-      count: models.length,
+      count: models.filter((m) => vaultUnlocked || !m.isVaulted).length,
       badgeColor: 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
     },
     { 
@@ -86,10 +110,10 @@ export const Sidebar: React.FC = () => {
     },
     { 
       id: 'vault' as NavRoute, 
-      label: vaultUnlocked ? 'Vault Models' : 'Vault Models (Locked)', 
+      label: vaultUnlocked ? 'Vault' : 'Vault (Locked)', 
       icon: Shield,
-      tableName: 'models (is_vaulted)',
-      count: models.filter((m) => Boolean(m.isVaulted)).length,
+      tableName: 'vault (models • media)',
+      count: vaultItemsCount,
       badgeColor: vaultUnlocked 
         ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' 
         : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
@@ -98,8 +122,8 @@ export const Sidebar: React.FC = () => {
       id: 'favorites' as NavRoute, 
       label: 'Favorites', 
       icon: Star,
-      tableName: 'models (is_favorite)',
-      count: models.filter((m) => Boolean(m.isFavorite) && (vaultUnlocked || !m.isVaulted)).length,
+      tableName: 'favorites (models • media)',
+      count: favoriteItemsCount,
       badgeColor: 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
     },
     { 

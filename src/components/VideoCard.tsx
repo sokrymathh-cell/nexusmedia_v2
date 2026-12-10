@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Play, Clock, Sparkles, Film, Heart, Edit3, Trash2, HardDrive, Copy, Check, Database } from 'lucide-react';
+import { Play, Clock, Sparkles, Film, Star, Shield, Edit3, Trash2, HardDrive, Copy, Check, Database } from 'lucide-react';
 import { Video } from '../types';
 import { useApp } from '../context/AppContext';
 import { resolveMediaUrl, isLocalPcPath, isDatabaseVideoUrl, resolveVideoCoverUrl } from '../utils/helpers';
@@ -17,9 +17,8 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   onDelete, 
   showModelAvatar = true 
 }) => {
-  const { blurMode, openVideoPlayer, navigate, openConfirmDelete } = useApp();
+  const { blurMode, openVideoPlayer, navigate, openConfirmDelete, toggleVideoFavorite, toggleVideoVault, vaultUnlocked, openVaultModal } = useApp();
   const [isHovered, setIsHovered] = useState(false);
-  const [liked, setLiked] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const isDb = video.videoType === 'Database' || isDatabaseVideoUrl(video.url);
@@ -36,7 +35,11 @@ export const VideoCard: React.FC<VideoCardProps> = ({
 
   return (
     <div
-      className="group relative flex flex-col rounded-2xl bg-zinc-900/60 border border-zinc-800/80 hover:border-zinc-700/80 overflow-hidden transition-all duration-300 hover:shadow-xl hover:shadow-black/60 hover:-translate-y-1"
+      className={`group relative flex flex-col rounded-2xl bg-zinc-900/60 border overflow-hidden transition-all duration-300 hover:shadow-xl hover:shadow-black/60 hover:-translate-y-1 ${
+        video.isVaulted
+          ? 'border-emerald-500/50 hover:border-emerald-400'
+          : 'border-zinc-800/80 hover:border-zinc-700/80'
+      }`}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
     >
@@ -252,19 +255,50 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           )}
         </div>
 
-        {/* Like Button */}
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            setLiked(!liked);
-          }}
-          className={`p-1.5 rounded-lg transition-colors ${
-            liked ? 'text-rose-500 bg-rose-500/10' : 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800'
-          }`}
-          title="Save to favorites"
-        >
-          <Heart className={`w-4 h-4 ${liked ? 'fill-rose-500' : ''}`} />
-        </button>
+        {/* Favorite (Star) & Vault (Shield) Quick Actions */}
+        <div className="flex items-center gap-1 flex-shrink-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleVideoFavorite(video.id, video.modelId);
+            }}
+            className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
+              video.isFavorite
+                ? 'bg-amber-500/20 border-amber-500/50 text-amber-400'
+                : 'border-transparent text-zinc-500 hover:text-amber-400 hover:bg-zinc-800'
+            }`}
+            title={video.isFavorite ? 'Remove video from Favorites' : 'Add video to Favorites'}
+          >
+            <Star className={`w-4 h-4 ${video.isFavorite ? 'fill-amber-400 text-amber-400' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!vaultUnlocked) {
+                openVaultModal();
+              } else {
+                toggleVideoVault(video.id, video.modelId);
+              }
+            }}
+            className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
+              video.isVaulted
+                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400'
+                : 'border-transparent text-zinc-500 hover:text-emerald-400 hover:bg-zinc-800'
+            }`}
+            title={
+              !vaultUnlocked
+                ? 'Unlock Vault to add/remove video from Vault'
+                : video.isVaulted
+                ? 'In Vault: Click to remove video from Vault'
+                : 'Add video to Vault'
+            }
+          >
+            <Shield className={`w-4 h-4 ${video.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : ''}`} />
+          </button>
+        </div>
       </div>
     </div>
   );

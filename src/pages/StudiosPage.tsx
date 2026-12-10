@@ -96,9 +96,9 @@ export const StudiosPage: React.FC = () => {
         )}
       </div>
 
-      {/* Studios Grid (6 Columns) */}
+      {/* Studios Grid (4 Columns on XL+) */}
       {filteredStudios.length > 0 ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
           {filteredStudios.map((studio) => (
             <StudioCard key={studio.id} studio={studio} />
           ))}

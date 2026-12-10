@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -30,7 +30,8 @@ import {
   Camera,
   FolderOpen,
   Shield,
-  Star
+  Star,
+  MoreVertical
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -98,12 +99,35 @@ export const ModelDetailPage: React.FC = () => {
     updateVideo,
     toggleModelVault,
     toggleModelFavorite,
+    togglePhotoVault,
+    togglePhotoFavorite,
+    toggleVideoVault,
+    toggleVideoFavorite,
     vaultUnlocked,
     openVaultModal,
+    modelDetailVaultOnly,
+    setModelDetailVaultOnly,
+    modelDetailFavoriteOnly,
+    setModelDetailFavoriteOnly,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'home' | 'videos' | 'photos' | 'socials'>('home');
   const [homeFilter, setHomeFilter] = useState<'all' | 'videos' | 'photos'>('all');
+  const [openMediaMenuKey, setOpenMediaMenuKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openMediaMenuKey) return;
+    const handleClose = () => setOpenMediaMenuKey(null);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMediaMenuKey(null);
+    };
+    window.addEventListener('click', handleClose);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('click', handleClose);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMediaMenuKey]);
 
   // Quick Add Photo Multi-Row State
   const [photoRows, setPhotoRows] = useState<QuickPhotoRow[]>([
@@ -208,6 +232,18 @@ export const ModelDetailPage: React.FC = () => {
   const studio = model.studioId ? getStudioById(model.studioId) : null;
   const flag = getCountryFlag(model.nationality);
   const age = calculateAge(model.birthYear);
+  const visiblePhotos = (model.photos || []).filter((p) => {
+    if (!vaultUnlocked && p.isVaulted) return false;
+    if (modelDetailVaultOnly && !model.isVaulted) return Boolean(p.isVaulted);
+    if (modelDetailFavoriteOnly && !model.isFavorite) return Boolean(p.isFavorite);
+    return true;
+  });
+  const visibleVideos = (model.videos || []).filter((v) => {
+    if (!vaultUnlocked && v.isVaulted) return false;
+    if (modelDetailVaultOnly && !model.isVaulted) return Boolean(v.isVaulted);
+    if (modelDetailFavoriteOnly && !model.isFavorite) return Boolean(v.isFavorite);
+    return true;
+  });
 
   const handleAddPhotoRow = () => {
     setPhotoRows(prev => [
@@ -1062,14 +1098,22 @@ export const ModelDetailPage: React.FC = () => {
   };
 
   const renderPhotosGrid = (photos: Photo[]) => (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 sm:gap-5 lg:gap-6">
       {photos.map((photo) => {
         const isLocal = isLocalPcPath(photo.url);
+        const menuKey = `photos-tab-${photo.id}`;
+        const isMenuOpen = openMediaMenuKey === menuKey;
         return (
           <div
             key={photo.id}
             onClick={() => openLightbox(photo, model.id)}
-            className="group relative rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800/80 cursor-pointer aspect-[3/4] shadow-lg hover:shadow-2xl hover:border-emerald-500/50 transition-all duration-300 hover:-translate-y-1"
+            className={`group relative rounded-2xl overflow-hidden bg-zinc-900 border cursor-pointer aspect-[3/4] shadow-lg hover:shadow-2xl transition-all duration-300 hover:-translate-y-1 ${
+              isMenuOpen ? 'z-30' : ''
+            } ${
+              photo.isVaulted
+                ? 'border-emerald-500/60 hover:border-emerald-400'
+                : 'border-zinc-800/80 hover:border-emerald-500/50'
+            }`}
           >
             <img
               src={resolveMediaUrl(photo.url)}
@@ -1081,72 +1125,145 @@ export const ModelDetailPage: React.FC = () => {
             />
 
             {/* Top Action & Badge Bar */}
-            <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none z-10">
-              {isLocal ? (
-                <span className="px-2 py-0.5 rounded bg-amber-500/90 text-zinc-950 text-[10px] font-bold shadow-md backdrop-blur-sm flex items-center gap-1">
-                  <HardDrive className="w-3 h-3" />
-                  <span>Local PC</span>
-                </span>
-              ) : (
-                <span />
-              )}
+            <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none z-20">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {isLocal && (
+                  <span className="px-2 py-0.5 rounded bg-amber-500/90 text-zinc-950 text-[10px] font-bold shadow-md backdrop-blur-sm flex items-center gap-1">
+                    <HardDrive className="w-3 h-3" />
+                    <span>Local PC</span>
+                  </span>
+                )}
+                {photo.isFavorite && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-400 text-[10px] font-bold shadow-md flex items-center gap-1">
+                    <Star className="w-3 h-3 fill-amber-400" />
+                  </span>
+                )}
+                {photo.isVaulted && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/60 text-emerald-400 text-[10px] font-bold shadow-md flex items-center gap-1">
+                    <Shield className="w-3 h-3 fill-emerald-400/20" />
+                  </span>
+                )}
+              </div>
 
-              <div className="pointer-events-auto flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-all">
-                {/* Quick Fullscreen / Lightbox Button */}
+              {/* 3-Dot Action Menu */}
+              <div className="pointer-events-auto relative" onClick={(e) => e.stopPropagation()}>
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    openLightbox(photo, model.id);
+                    setOpenMediaMenuKey((prev) => (prev === menuKey ? null : menuKey));
                   }}
-                  className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-emerald-500 border border-zinc-700/80 hover:border-emerald-400 text-zinc-300 hover:text-zinc-950 transition-all shadow-md cursor-pointer"
-                  title="View Fullscreen"
+                  className={`p-1.5 rounded-lg border transition-all shadow-md cursor-pointer ${
+                    isMenuOpen
+                      ? 'bg-zinc-800 border-emerald-500/60 text-white'
+                      : 'bg-zinc-950/90 hover:bg-zinc-800 border-zinc-700/80 text-zinc-200 hover:text-white'
+                  }`}
+                  title="Photo actions"
                 >
-                  <Maximize2 className="w-3.5 h-3.5" />
+                  <MoreVertical className="w-4 h-4" />
                 </button>
 
-                {/* Quick Edit Photo Button */}
-                <button
-                  type="button"
-                  onClick={(e) => openEditPhotoModal(photo, e)}
-                  className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-cyan-500 border border-zinc-700/80 hover:border-cyan-400 text-zinc-300 hover:text-zinc-950 transition-all shadow-md cursor-pointer"
-                  title="Edit Photo Details"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                </button>
+                {isMenuOpen && (
+                  <div className="absolute right-0 top-9 w-48 py-1.5 rounded-xl bg-zinc-950/95 backdrop-blur-xl border border-zinc-700/90 shadow-2xl z-40 flex flex-col text-left">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        togglePhotoFavorite(photo.id, model.id);
+                        setOpenMediaMenuKey(null);
+                      }}
+                      className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-amber-300 transition-colors cursor-pointer"
+                    >
+                      <Star className={`w-3.5 h-3.5 ${photo.isFavorite ? 'fill-amber-400 text-amber-400' : 'text-amber-400'}`} />
+                      <span>{photo.isFavorite ? 'Remove Favorite' : 'Add to Favorites'}</span>
+                    </button>
 
-                {/* Quick Delete Photo Button */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openConfirmDelete({
-                      title: 'Delete Photo?',
-                      message: 'This will remove the photo from the gallery and delete its uploaded file from the project folder if stored locally.',
-                      itemName: photo.description || `${model.name} Photo`,
-                      fileUrl: photo.url,
-                      onConfirm: () => deletePhoto(photo.id, model.id),
-                    });
-                  }}
-                  className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-rose-600 border border-zinc-700/80 hover:border-rose-500 text-zinc-300 hover:text-white transition-all shadow-md cursor-pointer"
-                  title="Delete Photo"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenMediaMenuKey(null);
+                        if (!vaultUnlocked) {
+                          openVaultModal();
+                        } else {
+                          togglePhotoVault(photo.id, model.id);
+                        }
+                      }}
+                      className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-emerald-300 transition-colors cursor-pointer"
+                    >
+                      <Shield className={`w-3.5 h-3.5 ${photo.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : 'text-emerald-400'}`} />
+                      <span>
+                        {!vaultUnlocked
+                          ? 'Unlock Vault'
+                          : photo.isVaulted
+                          ? 'Remove from Vault'
+                          : 'Add to Vault'}
+                      </span>
+                    </button>
 
-                {/* Copy Path Action */}
-                <button
-                  type="button"
-                  onClick={(e) => handleCopyPhotoPath(e, photo)}
-                  className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-zinc-900 border border-zinc-700/80 text-zinc-300 hover:text-white transition-all shadow-md cursor-pointer"
-                  title="Copy Image Path"
-                >
-                  {copiedPhotoId === photo.id ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenMediaMenuKey(null);
+                        openLightbox(photo, model.id);
+                      }}
+                      className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-white transition-colors cursor-pointer"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5 text-zinc-400" />
+                      <span>View Fullscreen</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        setOpenMediaMenuKey(null);
+                        openEditPhotoModal(photo, e);
+                      }}
+                      className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-cyan-300 transition-colors cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Edit Photo</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        handleCopyPhotoPath(e, photo);
+                        setOpenMediaMenuKey(null);
+                      }}
+                      className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-white transition-colors cursor-pointer"
+                    >
+                      {copiedPhotoId === photo.id ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 text-zinc-400" />
+                      )}
+                      <span>{copiedPhotoId === photo.id ? 'Copied!' : 'Copy Image Path'}</span>
+                    </button>
+
+                    <div className="my-1 border-t border-zinc-800" />
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenMediaMenuKey(null);
+                        openConfirmDelete({
+                          title: 'Delete Photo?',
+                          message: 'This will remove the photo from the gallery and delete its uploaded file from the project folder if stored locally.',
+                          itemName: photo.description || `${model.name} Photo`,
+                          fileUrl: photo.url,
+                          onConfirm: () => deletePhoto(photo.id, model.id),
+                        });
+                      }}
+                      className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-rose-400 hover:bg-rose-500/15 hover:text-rose-300 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Photo</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1176,7 +1293,7 @@ export const ModelDetailPage: React.FC = () => {
   );
 
   const renderVideosGrid = (videos: Video[]) => (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 sm:gap-5 lg:gap-6">
       {videos.map((video) => (
         <VideoCard
           key={video.id}
@@ -1191,8 +1308,8 @@ export const ModelDetailPage: React.FC = () => {
 
   const unifiedHomeMedia = useMemo(() => {
     if (!model) return [];
-    const videos = model.videos || [];
-    const photos = model.photos || [];
+    const videos = visibleVideos;
+    const photos = visiblePhotos;
 
     // Interleave videos and photos for balanced visual flow in one merged grid
     const list: Array<
@@ -1217,34 +1334,42 @@ export const ModelDetailPage: React.FC = () => {
       }
     }
     return list;
-  }, [model]);
+  }, [model, visibleVideos, visiblePhotos]);
 
   const displayedHomeMedia = useMemo(() => {
     if (homeFilter === 'videos') {
-      return (model?.videos || []).map((v) => ({
+      return visibleVideos.map((v) => ({
         kind: 'video' as const,
         item: v,
         id: `v-${v.id}`,
       }));
     }
     if (homeFilter === 'photos') {
-      return (model?.photos || []).map((p) => ({
+      return visiblePhotos.map((p) => ({
         kind: 'photo' as const,
         item: p,
         id: `p-${p.id}`,
       }));
     }
     return unifiedHomeMedia;
-  }, [homeFilter, unifiedHomeMedia, model]);
+  }, [homeFilter, unifiedHomeMedia, visibleVideos, visiblePhotos]);
 
   const renderPhotoStyleVideoCard = (video: Video) => {
     const isDb = video.videoType === 'Database' || isDatabaseVideoUrl(video.url);
     const isLocal = !isDb && isLocalPcPath(video.url);
+    const menuKey = `home-video-${video.id}`;
+    const isMenuOpen = openMediaMenuKey === menuKey;
     return (
       <div
         key={`video-poster-${video.id}`}
         onClick={() => openVideoPlayer(video)}
-        className="group relative rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800/80 cursor-pointer aspect-[3/4] shadow-lg hover:shadow-2xl hover:border-amber-500/50 transition-all duration-300 hover:-translate-y-1"
+        className={`group relative rounded-2xl overflow-hidden bg-zinc-900 border cursor-pointer aspect-[3/4] shadow-lg hover:shadow-2xl transition-all duration-300 hover:-translate-y-1 ${
+          isMenuOpen ? 'z-30' : ''
+        } ${
+          video.isVaulted
+            ? 'border-emerald-500/60 hover:border-emerald-400'
+            : 'border-zinc-800/80 hover:border-amber-500/50'
+        }`}
       >
         <img
           src={resolveVideoCoverUrl(video)}
@@ -1264,8 +1389,8 @@ export const ModelDetailPage: React.FC = () => {
         </div>
 
         {/* Top Action & Badge Bar (matching photos tab style) */}
-        <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none z-10">
-          <div className="flex items-center gap-1.5 pointer-events-auto">
+        <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none z-20">
+          <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
             {/* Video Pill */}
             <span className="px-2 py-0.5 rounded bg-amber-500 text-zinc-950 text-[10px] font-bold shadow-md backdrop-blur-sm flex items-center gap-1">
               <Film className="w-3 h-3" />
@@ -1292,64 +1417,139 @@ export const ModelDetailPage: React.FC = () => {
                 <span>Local</span>
               </span>
             )}
+
+            {video.isFavorite && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-400 text-[10px] font-bold shadow-md flex items-center">
+                <Star className="w-3 h-3 fill-amber-400" />
+              </span>
+            )}
+
+            {video.isVaulted && (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/60 text-emerald-400 text-[10px] font-bold shadow-md flex items-center">
+                <Shield className="w-3 h-3 fill-emerald-400/20" />
+              </span>
+            )}
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-all">
-            {/* Quick Play Fullscreen Button */}
+          {/* 3-Dot Action Menu */}
+          <div className="pointer-events-auto relative" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                openVideoPlayer(video);
+                setOpenMediaMenuKey((prev) => (prev === menuKey ? null : menuKey));
               }}
-              className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-amber-500 border border-zinc-700/80 hover:border-amber-400 text-zinc-300 hover:text-zinc-950 transition-all shadow-md cursor-pointer"
-              title="Play Video"
+              className={`p-1.5 rounded-lg border transition-all shadow-md cursor-pointer ${
+                isMenuOpen
+                  ? 'bg-zinc-800 border-amber-500/60 text-white'
+                  : 'bg-zinc-950/90 hover:bg-zinc-800 border-zinc-700/80 text-zinc-200 hover:text-white'
+              }`}
+              title="Video actions"
             >
-              <Play className="w-3.5 h-3.5 fill-current" />
+              <MoreVertical className="w-4 h-4" />
             </button>
 
-            {/* Quick Edit Video Button */}
-            <button
-              type="button"
-              onClick={(e) => openEditVideoModal(video, e)}
-              className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-cyan-500 border border-zinc-700/80 hover:border-cyan-400 text-zinc-300 hover:text-zinc-950 transition-all shadow-md cursor-pointer"
-              title="Edit Video Details"
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-            </button>
+            {isMenuOpen && (
+              <div className="absolute right-0 top-9 w-48 py-1.5 rounded-xl bg-zinc-950/95 backdrop-blur-xl border border-zinc-700/90 shadow-2xl z-40 flex flex-col text-left">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleVideoFavorite(video.id, model.id);
+                    setOpenMediaMenuKey(null);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-amber-300 transition-colors cursor-pointer"
+                >
+                  <Star className={`w-3.5 h-3.5 ${video.isFavorite ? 'fill-amber-400 text-amber-400' : 'text-amber-400'}`} />
+                  <span>{video.isFavorite ? 'Remove Favorite' : 'Add to Favorites'}</span>
+                </button>
 
-            {/* Quick Delete Video Button */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                openConfirmDelete({
-                  title: 'Delete Video?',
-                  message: 'This will remove the video from the performer profile and delete its uploaded file from the project folder if stored locally.',
-                  itemName: video.title,
-                  fileUrl: video.url,
-                  onConfirm: () => deleteVideo(video.id, model.id),
-                });
-              }}
-              className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-rose-600 border border-zinc-700/80 hover:border-rose-500 text-zinc-300 hover:text-white transition-all shadow-md cursor-pointer"
-              title="Delete Video"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMediaMenuKey(null);
+                    if (!vaultUnlocked) {
+                      openVaultModal();
+                    } else {
+                      toggleVideoVault(video.id, model.id);
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-emerald-300 transition-colors cursor-pointer"
+                >
+                  <Shield className={`w-3.5 h-3.5 ${video.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : 'text-emerald-400'}`} />
+                  <span>
+                    {!vaultUnlocked
+                      ? 'Unlock Vault'
+                      : video.isVaulted
+                      ? 'Remove from Vault'
+                      : 'Add to Vault'}
+                  </span>
+                </button>
 
-            {/* Copy Path Action */}
-            <button
-              type="button"
-              onClick={(e) => handleCopyVideoPath(e, video)}
-              className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-zinc-900 border border-zinc-700/80 text-zinc-300 hover:text-white transition-all shadow-md cursor-pointer"
-              title="Copy Video URL / Path"
-            >
-              {copiedVideoId === video.id ? (
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-            </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMediaMenuKey(null);
+                    openVideoPlayer(video);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-amber-300 transition-colors cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current text-amber-400" />
+                  <span>Play Video</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    setOpenMediaMenuKey(null);
+                    openEditVideoModal(video, e);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-cyan-300 transition-colors cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Edit Video</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    handleCopyVideoPath(e, video);
+                    setOpenMediaMenuKey(null);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-white transition-colors cursor-pointer"
+                >
+                  {copiedVideoId === video.id ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-zinc-400" />
+                  )}
+                  <span>{copiedVideoId === video.id ? 'Copied!' : 'Copy Video URL'}</span>
+                </button>
+
+                <div className="my-1 border-t border-zinc-800" />
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMediaMenuKey(null);
+                    openConfirmDelete({
+                      title: 'Delete Video?',
+                      message: 'This will remove the video from the performer profile and delete its uploaded file from the project folder if stored locally.',
+                      itemName: video.title,
+                      fileUrl: video.url,
+                      onConfirm: () => deleteVideo(video.id, model.id),
+                    });
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-rose-400 hover:bg-rose-500/15 hover:text-rose-300 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Video</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1399,11 +1599,19 @@ export const ModelDetailPage: React.FC = () => {
 
   const renderPhotoStylePhotoCard = (photo: Photo) => {
     const isLocal = isLocalPcPath(photo.url);
+    const menuKey = `home-photo-${photo.id}`;
+    const isMenuOpen = openMediaMenuKey === menuKey;
     return (
       <div
         key={`photo-poster-${photo.id}`}
         onClick={() => openLightbox(photo, model.id)}
-        className="group relative rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800/80 cursor-pointer aspect-[3/4] shadow-lg hover:shadow-2xl hover:border-cyan-500/50 transition-all duration-300 hover:-translate-y-1"
+        className={`group relative rounded-2xl overflow-hidden bg-zinc-900 border cursor-pointer aspect-[3/4] shadow-lg hover:shadow-2xl transition-all duration-300 hover:-translate-y-1 ${
+          isMenuOpen ? 'z-30' : ''
+        } ${
+          photo.isVaulted
+            ? 'border-emerald-500/60 hover:border-emerald-400'
+            : 'border-zinc-800/80 hover:border-cyan-500/50'
+        }`}
       >
         <img
           src={resolveMediaUrl(photo.url)}
@@ -1423,8 +1631,8 @@ export const ModelDetailPage: React.FC = () => {
         </div>
 
         {/* Top Action & Badge Bar (matching photos tab style) */}
-        <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none z-10">
-          <div className="flex items-center gap-1.5 pointer-events-auto">
+        <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none z-20">
+          <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
             <span className="px-2 py-0.5 rounded bg-cyan-500 text-zinc-950 text-[10px] font-bold shadow-md backdrop-blur-sm flex items-center gap-1">
               <ImageIcon className="w-3 h-3" />
               <span>PHOTO</span>
@@ -1436,64 +1644,139 @@ export const ModelDetailPage: React.FC = () => {
                 <span>Local</span>
               </span>
             )}
+
+            {photo.isFavorite && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-400 text-[10px] font-bold shadow-md flex items-center">
+                <Star className="w-3 h-3 fill-amber-400" />
+              </span>
+            )}
+
+            {photo.isVaulted && (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/60 text-emerald-400 text-[10px] font-bold shadow-md flex items-center">
+                <Shield className="w-3 h-3 fill-emerald-400/20" />
+              </span>
+            )}
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-all">
-            {/* Quick Fullscreen / Lightbox Button */}
+          {/* 3-Dot Action Menu */}
+          <div className="pointer-events-auto relative" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                openLightbox(photo, model.id);
+                setOpenMediaMenuKey((prev) => (prev === menuKey ? null : menuKey));
               }}
-              className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-emerald-500 border border-zinc-700/80 hover:border-emerald-400 text-zinc-300 hover:text-zinc-950 transition-all shadow-md cursor-pointer"
-              title="View Fullscreen"
+              className={`p-1.5 rounded-lg border transition-all shadow-md cursor-pointer ${
+                isMenuOpen
+                  ? 'bg-zinc-800 border-cyan-500/60 text-white'
+                  : 'bg-zinc-950/90 hover:bg-zinc-800 border-zinc-700/80 text-zinc-200 hover:text-white'
+              }`}
+              title="Photo actions"
             >
-              <Maximize2 className="w-3.5 h-3.5" />
+              <MoreVertical className="w-4 h-4" />
             </button>
 
-            {/* Quick Edit Photo Button */}
-            <button
-              type="button"
-              onClick={(e) => openEditPhotoModal(photo, e)}
-              className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-cyan-500 border border-zinc-700/80 hover:border-cyan-400 text-zinc-300 hover:text-zinc-950 transition-all shadow-md cursor-pointer"
-              title="Edit Photo Details"
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-            </button>
+            {isMenuOpen && (
+              <div className="absolute right-0 top-9 w-48 py-1.5 rounded-xl bg-zinc-950/95 backdrop-blur-xl border border-zinc-700/90 shadow-2xl z-40 flex flex-col text-left">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    togglePhotoFavorite(photo.id, model.id);
+                    setOpenMediaMenuKey(null);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-amber-300 transition-colors cursor-pointer"
+                >
+                  <Star className={`w-3.5 h-3.5 ${photo.isFavorite ? 'fill-amber-400 text-amber-400' : 'text-amber-400'}`} />
+                  <span>{photo.isFavorite ? 'Remove Favorite' : 'Add to Favorites'}</span>
+                </button>
 
-            {/* Quick Delete Photo Button */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                openConfirmDelete({
-                  title: 'Delete Photo?',
-                  message: 'This will remove the photo from the gallery and delete its uploaded file from the project folder if stored locally.',
-                  itemName: photo.description || `${model.name} Photo`,
-                  fileUrl: photo.url,
-                  onConfirm: () => deletePhoto(photo.id, model.id),
-                });
-              }}
-              className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-rose-600 border border-zinc-700/80 hover:border-rose-500 text-zinc-300 hover:text-white transition-all shadow-md cursor-pointer"
-              title="Delete Photo"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMediaMenuKey(null);
+                    if (!vaultUnlocked) {
+                      openVaultModal();
+                    } else {
+                      togglePhotoVault(photo.id, model.id);
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-emerald-300 transition-colors cursor-pointer"
+                >
+                  <Shield className={`w-3.5 h-3.5 ${photo.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : 'text-emerald-400'}`} />
+                  <span>
+                    {!vaultUnlocked
+                      ? 'Unlock Vault'
+                      : photo.isVaulted
+                      ? 'Remove from Vault'
+                      : 'Add to Vault'}
+                  </span>
+                </button>
 
-            {/* Copy Path Action */}
-            <button
-              type="button"
-              onClick={(e) => handleCopyPhotoPath(e, photo)}
-              className="p-1.5 rounded-lg bg-zinc-950/90 hover:bg-zinc-900 border border-zinc-700/80 text-zinc-300 hover:text-white transition-all shadow-md cursor-pointer"
-              title="Copy Image Path"
-            >
-              {copiedPhotoId === photo.id ? (
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-            </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMediaMenuKey(null);
+                    openLightbox(photo, model.id);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-white transition-colors cursor-pointer"
+                >
+                  <Maximize2 className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>View Fullscreen</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    setOpenMediaMenuKey(null);
+                    openEditPhotoModal(photo, e);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-cyan-300 transition-colors cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Edit Photo</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    handleCopyPhotoPath(e, photo);
+                    setOpenMediaMenuKey(null);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-white transition-colors cursor-pointer"
+                >
+                  {copiedPhotoId === photo.id ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-zinc-400" />
+                  )}
+                  <span>{copiedPhotoId === photo.id ? 'Copied!' : 'Copy Image Path'}</span>
+                </button>
+
+                <div className="my-1 border-t border-zinc-800" />
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMediaMenuKey(null);
+                    openConfirmDelete({
+                      title: 'Delete Photo?',
+                      message: 'This will remove the photo from the gallery and delete its uploaded file from the project folder if stored locally.',
+                      itemName: photo.description || `${model.name} Photo`,
+                      fileUrl: photo.url,
+                      onConfirm: () => deletePhoto(photo.id, model.id),
+                    });
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-rose-400 hover:bg-rose-500/15 hover:text-rose-300 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Photo</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1522,14 +1805,48 @@ export const ModelDetailPage: React.FC = () => {
   return (
     <div className="space-y-6 pb-16 animate-in fade-in duration-300">
       {/* Top Breadcrumb Nav */}
-      <div className="flex items-center justify-between">
-        <button
-          onClick={() => navigate('models')}
-          className="flex items-center gap-2 text-xs font-semibold text-zinc-400 hover:text-white transition-colors group cursor-pointer"
-        >
-          <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
-          <span>Back to Models</span>
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3 flex-wrap">
+          <button
+            onClick={() =>
+              navigate(modelDetailVaultOnly ? 'vault' : modelDetailFavoriteOnly ? 'favorites' : 'models')
+            }
+            className="flex items-center gap-2 text-xs font-semibold text-zinc-400 hover:text-white transition-colors group cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
+            <span>
+              {modelDetailVaultOnly
+                ? 'Back to Vault'
+                : modelDetailFavoriteOnly
+                ? 'Back to Favorites'
+                : 'Back to Models'}
+            </span>
+          </button>
+
+          {vaultUnlocked && modelDetailVaultOnly && (
+            <button
+              type="button"
+              onClick={() => setModelDetailVaultOnly(false)}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold transition-colors cursor-pointer"
+              title="Showing Vault media only. Click to show all media for this model."
+            >
+              <Shield className="w-3 h-3 text-emerald-400" />
+              <span>Vault Media Only • Show All</span>
+            </button>
+          )}
+
+          {modelDetailFavoriteOnly && (
+            <button
+              type="button"
+              onClick={() => setModelDetailFavoriteOnly(false)}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold transition-colors cursor-pointer"
+              title="Showing Starred media only. Click to show all media for this model."
+            >
+              <Star className="w-3 h-3 text-amber-400 fill-amber-400" />
+              <span>Starred Media Only • Show All</span>
+            </button>
+          )}
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Favorite Toggle Button */}
@@ -1719,7 +2036,7 @@ export const ModelDetailPage: React.FC = () => {
                 <span className="text-zinc-400 font-medium">Photos Gallery</span>
                 <span className="text-cyan-400 font-bold font-mono text-base flex items-center gap-1.5">
                   <ImageIcon className="w-4 h-4" />
-                  <span>{model.photos?.length || 0} Captures</span>
+                  <span>{visiblePhotos.length} Captures</span>
                 </span>
               </div>
 
@@ -1727,7 +2044,7 @@ export const ModelDetailPage: React.FC = () => {
                 <span className="text-zinc-400 font-medium">Videos & Releases</span>
                 <span className="text-amber-400 font-bold font-mono text-base flex items-center gap-1.5">
                   <Film className="w-4 h-4" />
-                  <span>{model.videos?.length || 0} Releases</span>
+                  <span>{visibleVideos.length} Releases</span>
                 </span>
               </div>
             </div>
@@ -1774,7 +2091,7 @@ export const ModelDetailPage: React.FC = () => {
           >
             <span className="flex items-center gap-2">
               <Home className="w-4 h-4 text-emerald-400" />
-              <span>HOME ({((model.videos?.length || 0) + (model.photos?.length || 0))})</span>
+              <span>HOME ({visibleVideos.length + visiblePhotos.length})</span>
             </span>
           </button>
 
@@ -1787,7 +2104,7 @@ export const ModelDetailPage: React.FC = () => {
           >
             <span className="flex items-center gap-2">
               <Film className="w-4 h-4 text-amber-400" />
-              <span>VIDEOS ({model.videos?.length || 0})</span>
+              <span>VIDEOS ({visibleVideos.length})</span>
             </span>
           </button>
 
@@ -1800,7 +2117,7 @@ export const ModelDetailPage: React.FC = () => {
           >
             <span className="flex items-center gap-2">
               <ImageIcon className="w-4 h-4 text-cyan-400" />
-              <span>PHOTOS ({model.photos?.length || 0})</span>
+              <span>PHOTOS ({visiblePhotos.length})</span>
             </span>
           </button>
         </div>
@@ -3105,7 +3422,7 @@ export const ModelDetailPage: React.FC = () => {
                       : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  All ({((model.videos?.length || 0) + (model.photos?.length || 0))})
+                  All ({visibleVideos.length + visiblePhotos.length})
                 </button>
                 <button
                   type="button"
@@ -3117,7 +3434,7 @@ export const ModelDetailPage: React.FC = () => {
                   }`}
                 >
                   <Film className="w-3.5 h-3.5" />
-                  <span>Videos ({model.videos?.length || 0})</span>
+                  <span>Videos ({visibleVideos.length})</span>
                 </button>
                 <button
                   type="button"
@@ -3129,7 +3446,7 @@ export const ModelDetailPage: React.FC = () => {
                   }`}
                 >
                   <ImageIcon className="w-3.5 h-3.5" />
-                  <span>Photos ({model.photos?.length || 0})</span>
+                  <span>Photos ({visiblePhotos.length})</span>
                 </button>
               </div>
             </div>
@@ -3137,7 +3454,7 @@ export const ModelDetailPage: React.FC = () => {
 
           {/* ONE SINGLE DIV FOR ALL MEDIA (VIDEOS & PHOTOS MERGED) */}
           {displayedHomeMedia.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 sm:gap-5 lg:gap-6">
               {displayedHomeMedia.map((media) => {
                 if (media.kind === 'video') {
                   return renderPhotoStyleVideoCard(media.item);
@@ -3173,8 +3490,8 @@ export const ModelDetailPage: React.FC = () => {
 
       {activeTab === 'photos' && (
         <div>
-          {model.photos && model.photos.length > 0 ? (
-            renderPhotosGrid(model.photos)
+          {visiblePhotos.length > 0 ? (
+            renderPhotosGrid(visiblePhotos)
           ) : (
             <div className="py-16 text-center rounded-2xl bg-zinc-900/30 border border-zinc-800/80 space-y-3">
               <ImageIcon className="w-8 h-8 text-zinc-600 mx-auto" />
@@ -3193,8 +3510,8 @@ export const ModelDetailPage: React.FC = () => {
 
       {activeTab === 'videos' && (
         <div>
-          {model.videos && model.videos.length > 0 ? (
-            renderVideosGrid(model.videos)
+          {visibleVideos.length > 0 ? (
+            renderVideosGrid(visibleVideos)
           ) : (
             <div className="py-16 text-center rounded-2xl bg-zinc-900/30 border border-zinc-800/80 space-y-3">
               <Film className="w-8 h-8 text-zinc-600 mx-auto" />

@@ -1,47 +1,28 @@
 import React, { useEffect, useState, useMemo, useRef, useCallback } from 'react';
-import { 
-  X, 
-  ChevronLeft, 
-  ChevronRight, 
-  Download, 
-  Heart, 
-  Maximize2, 
-  Minimize2,
-  Play,
-  Pause,
-  Copy,
-  Check,
-  Edit3,
-  Image as ImageIcon,
-  ExternalLink,
-  Users
-} from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Photo, Model } from '../types';
-import { getCountryFlag, resolveMediaUrl } from '../utils/helpers';
-import { CountryFlag } from './CountryFlag';
+import { resolveMediaUrl } from '../utils/helpers';
 
 export const LightboxModal: React.FC = () => {
   const { 
     currentRoute,
     activeLightboxPhoto, 
     lightboxModelId, 
-    setLightboxModelId, 
     closeLightbox, 
     allPhotos, 
     models, 
-    navigate, 
-    openEditModel, 
-    blurMode 
+    blurMode,
+    vaultUnlocked,
+    modelDetailVaultOnly,
+    modelDetailFavoriteOnly
   } = useApp();
 
   // Scope mode: 'model' (only photos for active model ID) vs 'all' (all photos)
   const isModelDetailScope = currentRoute === 'model-detail' && !!lightboxModelId;
-  const [scopeMode, setScopeMode] = useState<'model' | 'all'>(isModelDetailScope ? 'model' : 'all');
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isZoomed, setIsZoomed] = useState(false);
   const [isPlayingSlideshow, setIsPlayingSlideshow] = useState(false);
-  const [copiedUrl, setCopiedUrl] = useState(false);
   
   // Hide thumbnails by default for pure full screen photo viewing
   const [showThumbnails, setShowThumbnails] = useState(false);
@@ -61,7 +42,13 @@ export const LightboxModal: React.FC = () => {
   // Compute active photo set based on context
   const activePhotoList: Photo[] = useMemo(() => {
     if (isModelDetailScope && currentModel && currentModel.photos && currentModel.photos.length > 0) {
-      const mapped = currentModel.photos.map((p) => ({
+      const visibleModelPhotos = currentModel.photos.filter((p) => {
+        if (!vaultUnlocked && p.isVaulted) return false;
+        if (modelDetailVaultOnly && !currentModel.isVaulted) return Boolean(p.isVaulted);
+        if (modelDetailFavoriteOnly && !currentModel.isFavorite) return Boolean(p.isFavorite);
+        return true;
+      });
+      const mapped = visibleModelPhotos.map((p) => ({
         ...p,
         modelId: currentModel.id,
         modelName: currentModel.name,
@@ -69,18 +56,22 @@ export const LightboxModal: React.FC = () => {
       }));
       // If activeLightboxPhoto is avatar or not in currentModel.photos, include it
       const hasActive = mapped.some((p) => p.id === activeLightboxPhoto?.id || p.url === activeLightboxPhoto?.url);
-      if (!hasActive && activeLightboxPhoto) {
+      if (!hasActive && activeLightboxPhoto && (vaultUnlocked || !activeLightboxPhoto.isVaulted)) {
         return [activeLightboxPhoto, ...mapped];
       }
       return mapped;
     }
     
     // In Photos Page / Gallery Page: Browse all gallery photos cleanly
-    if (activeLightboxPhoto && !allPhotos.some((p) => p.id === activeLightboxPhoto.id || p.url === activeLightboxPhoto.url)) {
+    if (
+      activeLightboxPhoto &&
+      (vaultUnlocked || !activeLightboxPhoto.isVaulted) &&
+      !allPhotos.some((p) => p.id === activeLightboxPhoto.id || p.url === activeLightboxPhoto.url)
+    ) {
       return [activeLightboxPhoto, ...allPhotos];
     }
     return allPhotos;
-  }, [isModelDetailScope, currentModel, allPhotos, activeLightboxPhoto]);
+  }, [isModelDetailScope, currentModel, allPhotos, activeLightboxPhoto, vaultUnlocked, modelDetailVaultOnly, modelDetailFavoriteOnly]);
 
   // Sync index when active photo or photo list changes
   useEffect(() => {
@@ -184,157 +175,12 @@ export const LightboxModal: React.FC = () => {
   if (!activeLightboxPhoto || activePhotoList.length === 0) return null;
 
   const currentPhoto: Photo = activePhotoList[currentIndex] || activeLightboxPhoto;
-  const flag = currentModel ? getCountryFlag(currentModel.nationality) : '';
-
-  const handleCopyUrl = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (currentPhoto.url) {
-      navigator.clipboard.writeText(currentPhoto.url);
-      setCopiedUrl(true);
-      setTimeout(() => setCopiedUrl(false), 2000);
-    }
-  };
 
   return (
     <div 
       id="lightbox-full-view-modal"
       className="fixed inset-0 z-50 flex flex-col justify-between bg-black/95 backdrop-blur-2xl animate-in fade-in duration-200 select-none overflow-hidden"
     >
-      {/* Top Header Bar */}
-      <div className="relative z-30 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 px-4 sm:px-6 py-3.5 bg-gradient-to-b from-black/95 via-black/85 to-transparent border-b border-zinc-800/70">
-        
-        {/* Left: Model Identity ONLY on Model Detail Page, Clean Gallery Info on Photos Page */}
-        <div className="flex flex-wrap items-center gap-3">
-          {isModelDetailScope && currentModel ? (
-            <div className="flex items-center gap-2.5">
-              <img
-                src={currentModel.avatarUrl || currentPhoto.url}
-                alt={currentModel.name}
-                referrerPolicy="no-referrer"
-                className="w-10 h-10 rounded-full object-cover border-2 border-emerald-500/60 shadow-md flex-shrink-0"
-              />
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold text-white tracking-wide">
-                    {currentModel.name}
-                  </span>
-                  {currentModel.nationality && (
-                    <CountryFlag nationality={currentModel.nationality} size="xs" />
-                  )}
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/30 text-[10px] font-semibold text-emerald-400">
-                    {currentModel.role || 'Performer'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 text-xs text-zinc-400">
-                  <span className="text-emerald-400 font-semibold">
-                    Photo {currentIndex + 1} of {activePhotoList.length}
-                  </span>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2.5">
-              <span className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
-                <ImageIcon className="w-4 h-4" />
-              </span>
-              <div>
-                <span className="text-sm font-bold text-white tracking-wide">
-                  Photos Fullscreen View
-                </span>
-                <p className="text-xs text-emerald-400 font-medium">
-                  Photo {currentIndex + 1} of {activePhotoList.length}
-                </p>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Right: Actions & Tools */}
-        <div className="flex items-center gap-2 self-end md:self-auto">
-          {/* Quick Edit Model in Admin - Only on Model Detail */}
-          {isModelDetailScope && currentModel && (
-            <button
-              onClick={() => {
-                closeLightbox();
-                openEditModel(currentModel);
-              }}
-              className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-400 hover:text-blue-300 text-xs font-semibold transition-colors cursor-pointer"
-              title="Edit this performer's profile and media"
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              <span>Edit Model</span>
-            </button>
-          )}
-
-          {/* View Model Full Profile - Only on Model Detail */}
-          {isModelDetailScope && currentModel && (
-            <button
-              onClick={() => {
-                closeLightbox();
-                navigate('model-detail', currentModel.id);
-              }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
-              title="Open Performer Profile"
-            >
-              <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden sm:inline">Profile</span>
-            </button>
-          )}
-
-          {/* Slideshow Play / Pause */}
-          <button
-            onClick={() => setIsPlayingSlideshow((prev) => !prev)}
-            className={`p-2 rounded-xl border transition-colors cursor-pointer ${
-              isPlayingSlideshow
-                ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-bold'
-                : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border-zinc-700/80'
-            }`}
-            title={isPlayingSlideshow ? 'Pause Slideshow (Space)' : 'Play Slideshow (Space)'}
-          >
-            {isPlayingSlideshow ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-          </button>
-
-          {/* Zoom Toggle */}
-          <button
-            onClick={() => setIsZoomed((prev) => !prev)}
-            className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border border-zinc-700/80 transition-colors cursor-pointer"
-            title={isZoomed ? 'Fit to Screen (Z)' : 'Full Zoom (Z)'}
-          >
-            {isZoomed ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-          </button>
-
-          {/* Copy URL */}
-          <button
-            onClick={handleCopyUrl}
-            className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border border-zinc-700/80 transition-colors cursor-pointer"
-            title="Copy image link"
-          >
-            {copiedUrl ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-          </button>
-
-          {/* Download */}
-          <a
-            href={currentPhoto.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            download={`${currentPhoto.modelName || 'photo'}-${currentIndex + 1}.jpg`}
-            onClick={(e) => e.stopPropagation()}
-            className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border border-zinc-700/80 transition-colors cursor-pointer"
-            title="Download Full HD photo"
-          >
-            <Download className="w-4 h-4" />
-          </a>
-
-          {/* Close Lightbox */}
-          <button
-            onClick={closeLightbox}
-            className="p-2 rounded-xl bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-400 hover:text-white transition-colors ml-1 cursor-pointer"
-            title="Close (Escape)"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
 
       {/* Main Center Fullscreen Image Stage */}
       <div 

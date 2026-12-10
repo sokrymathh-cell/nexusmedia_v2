@@ -5,12 +5,6 @@ dotenv.config({ override: true });
 
 const { Pool } = pg;
 
-export const DEFAULT_APP_SETTINGS: Record<string, string> = {
-  app_pin: '1234',
-  vault_pin: '5678',
-  lock_timeout_minutes: '30',
-};
-
 let mockMode = false;
 
 export function isUsingMockDb(): boolean {
@@ -40,29 +34,6 @@ export const pool = new Pool(poolConfig);
 pool.on('error', (err) => {
   console.warn('[PostgreSQL] Idle client error (pool will reconnect automatically):', err.message);
 });
-
-/**
- * Ensures the settings table exists and default application settings are inserted into PostgreSQL.
- */
-export async function ensureDefaultSettings(queryable?: pg.Pool | pg.PoolClient): Promise<void> {
-  if (mockMode && !queryable) return;
-  const target = queryable || pool;
-
-  await target.query(`
-    CREATE TABLE IF NOT EXISTS settings (
-      key VARCHAR(100) PRIMARY KEY,
-      value TEXT NOT NULL,
-      updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  for (const [key, value] of Object.entries(DEFAULT_APP_SETTINGS)) {
-    await target.query(
-      `INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING;`,
-      [key, value]
-    );
-  }
-}
 
 /**
  * Initialize PostgreSQL tables matching application schema.
@@ -203,12 +174,13 @@ export async function initDatabase(): Promise<void> {
       );
     `);
 
-    // 8. Settings Table (stores app_pin, vault_pin, lock_timeout_minutes, etc.)
-    await ensureDefaultSettings(client);
-
-    // Add is_vaulted and is_favorite columns to models if missing
+    // Add is_vaulted and is_favorite columns to models, photos, and videos if missing
     await client.query(`ALTER TABLE models ADD COLUMN IF NOT EXISTS is_vaulted BOOLEAN DEFAULT false;`);
     await client.query(`ALTER TABLE models ADD COLUMN IF NOT EXISTS is_favorite BOOLEAN DEFAULT false;`);
+    await client.query(`ALTER TABLE photos ADD COLUMN IF NOT EXISTS is_vaulted BOOLEAN DEFAULT false;`);
+    await client.query(`ALTER TABLE photos ADD COLUMN IF NOT EXISTS is_favorite BOOLEAN DEFAULT false;`);
+    await client.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS is_vaulted BOOLEAN DEFAULT false;`);
+    await client.query(`ALTER TABLE videos ADD COLUMN IF NOT EXISTS is_favorite BOOLEAN DEFAULT false;`);
 
     // Create indexes for fast joins
     await client.query(`CREATE INDEX IF NOT EXISTS idx_photos_model_id ON photos(model_id);`);

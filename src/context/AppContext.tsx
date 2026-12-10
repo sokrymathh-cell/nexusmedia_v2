@@ -13,9 +13,7 @@ import {
   seedInitialDatabase,
   subscribeToModelsCollection,
   deleteModelFromDb,
-  checkPostgresHealth,
-  fetchSettingsFromDb,
-  saveSettingsToDb
+  checkPostgresHealth
 } from '../lib/api';
 import {
   cleanPathOrUrl,
@@ -57,7 +55,11 @@ interface AppContextType {
   dbSyncStatus: string | null;
   
   // Navigation & Refresh
-  navigate: (route: NavRoute, modelId?: string) => void;
+  navigate: (route: NavRoute, modelId?: string, options?: { vaultOnly?: boolean; favoriteOnly?: boolean }) => void;
+  modelDetailVaultOnly: boolean;
+  setModelDetailVaultOnly: (val: boolean) => void;
+  modelDetailFavoriteOnly: boolean;
+  setModelDetailFavoriteOnly: (val: boolean) => void;
   refreshFromDatabase: () => Promise<void>;
   seedDatabaseNow: () => Promise<void>;
   setEditingModelId: (id: string | null) => void;
@@ -107,13 +109,10 @@ interface AppContextType {
   lockVault: () => void;
   toggleModelVault: (modelId: string) => Promise<void>;
   toggleModelFavorite: (modelId: string) => Promise<void>;
-  appPin: string;
-  vaultPin: string;
-  lockTimeoutMinutes: number;
-  updateSettings: (settings: { appPin?: string; vaultPin?: string; lockTimeoutMinutes?: number }) => Promise<boolean>;
-  settingsModalOpen: boolean;
-  openSettingsModal: () => void;
-  closeSettingsModal: () => void;
+  togglePhotoVault: (photoId: string, modelId?: string) => Promise<void>;
+  togglePhotoFavorite: (photoId: string, modelId?: string) => Promise<void>;
+  toggleVideoVault: (videoId: string, modelId?: string) => Promise<void>;
+  toggleVideoFavorite: (videoId: string, modelId?: string) => Promise<void>;
   vaultModalOpen: boolean;
   openVaultModal: () => void;
   closeVaultModal: () => void;
@@ -161,6 +160,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [currentRoute, setCurrentRoute] = useState<NavRoute>('home');
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
+  const [modelDetailVaultOnly, setModelDetailVaultOnly] = useState<boolean>(false);
+  const [modelDetailFavoriteOnly, setModelDetailFavoriteOnly] = useState<boolean>(false);
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [searchModalOpen, setSearchModalOpen] = useState<boolean>(false);
   const [activeVideo, setActiveVideo] = useState<Video | null>(null);
@@ -177,25 +178,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Lock Screen & Secure Vault State
   const [isLocked, setIsLocked] = useState<boolean>(true); // Locked on start
   const [vaultUnlocked, setVaultUnlocked] = useState<boolean>(false); // Auto disable vault on start
-  const [appPin, setAppPin] = useState<string>('1234');
-  const [vaultPin, setVaultPin] = useState<string>('5678');
-  const [lockTimeoutMinutes, setLockTimeoutMinutes] = useState<number>(30);
-  const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
+  const appPin = '1234';
+  const vaultPin = '5678';
+  const lockTimeoutMinutes = 30;
   const [vaultModalOpen, setVaultModalOpen] = useState<boolean>(false);
 
-  // Load Settings from Database on mount
-  useEffect(() => {
-    fetchSettingsFromDb().then((s) => {
-      if (s.app_pin) setAppPin(s.app_pin);
-      if (s.vault_pin) setVaultPin(s.vault_pin);
-      if (s.lock_timeout_minutes) setLockTimeoutMinutes(Number(s.lock_timeout_minutes) || 30);
-    }).catch(() => {});
-  }, []);
-
-  // Inactivity auto-lock timer (default 30 minutes, configurable via Settings table)
+  // Inactivity auto-lock timer (30 minutes default)
   useEffect(() => {
     if (isLocked) return;
-    const timeoutMs = Math.max(1, lockTimeoutMinutes || 30) * 60 * 1000;
+    const timeoutMs = Math.max(1, lockTimeoutMinutes) * 60 * 1000;
     let timer: NodeJS.Timeout;
 
     const resetTimer = () => {
@@ -349,10 +340,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   // Navigation Handlers
-  const navigate = (route: NavRoute, modelId?: string) => {
+  const navigate = (route: NavRoute, modelId?: string, options?: { vaultOnly?: boolean; favoriteOnly?: boolean }) => {
     setCurrentRoute(route);
     if (modelId) {
       setSelectedModelId(modelId);
+    }
+    if (route === 'model-detail') {
+      setModelDetailVaultOnly(Boolean(options?.vaultOnly));
+      setModelDetailFavoriteOnly(Boolean(options?.favoriteOnly));
+    } else {
+      setModelDetailVaultOnly(false);
+      setModelDetailFavoriteOnly(false);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
@@ -866,10 +864,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Sourced directly from all loaded models & database entities
-  // When vault is locked, hide vaulted models' media from general views
+  // When vault is locked, hide vaulted models and individual vaulted photos/videos from general views
   const visibleModels = vaultUnlocked ? models : models.filter((m) => !m.isVaulted);
-  const allVideos = getAllVideos(visibleModels);
-  const allPhotos = getAllPhotos(visibleModels);
+  const rawAllVideos = getAllVideos(visibleModels);
+  const rawAllPhotos = getAllPhotos(visibleModels);
+  const allVideos = vaultUnlocked ? rawAllVideos : rawAllVideos.filter((v) => !v.isVaulted);
+  const allPhotos = vaultUnlocked ? rawAllPhotos : rawAllPhotos.filter((p) => !p.isVaulted);
 
   const getModelById = (id: string) => models.find((m) => m.id === id);
   const getStudioById = (id: string) => studios.find((s) => s.id === id);
@@ -885,6 +885,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lockApp = () => {
     setIsLocked(true);
     setVaultUnlocked(false);
+    setModelDetailVaultOnly(false);
   };
 
   const unlockVault = (pin: string) => {
@@ -897,9 +898,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const lockVault = () => {
     setVaultUnlocked(false);
+    setModelDetailVaultOnly(false);
   };
 
   const toggleModelVault = async (modelId: string) => {
+    if (!vaultUnlocked) {
+      setVaultModalOpen(true);
+      return;
+    }
     const target = models.find((m) => m.id === modelId);
     if (!target) return;
     const updatedModel = { ...target, isVaulted: !target.isVaulted };
@@ -915,21 +921,105 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await pushModelToDatabase(updatedModel);
   };
 
-  const updateSettings = async (newSettings: { appPin?: string; vaultPin?: string; lockTimeoutMinutes?: number }) => {
-    if (newSettings.appPin !== undefined) setAppPin(newSettings.appPin);
-    if (newSettings.vaultPin !== undefined) setVaultPin(newSettings.vaultPin);
-    if (newSettings.lockTimeoutMinutes !== undefined) setLockTimeoutMinutes(newSettings.lockTimeoutMinutes);
-
-    const payload: Record<string, string> = {};
-    if (newSettings.appPin !== undefined) payload.app_pin = newSettings.appPin;
-    if (newSettings.vaultPin !== undefined) payload.vault_pin = newSettings.vaultPin;
-    if (newSettings.lockTimeoutMinutes !== undefined) payload.lock_timeout_minutes = String(newSettings.lockTimeoutMinutes);
-
-    return await saveSettingsToDb(payload);
+  const togglePhotoVault = async (photoId: string, modelId?: string) => {
+    if (!vaultUnlocked) {
+      setVaultModalOpen(true);
+      return;
+    }
+    const targetModel =
+      (modelId ? models.find((m) => m.id === modelId) : undefined) ||
+      models.find((m) => (m.photos || []).some((p) => p.id === photoId));
+    if (!targetModel) return;
+    let toggledPhoto: Photo | null = null;
+    const updatedModel: Model = {
+      ...targetModel,
+      photos: (targetModel.photos || []).map((p) => {
+        if (p.id === photoId) {
+          toggledPhoto = { ...p, isVaulted: !p.isVaulted };
+          return toggledPhoto;
+        }
+        return p;
+      }),
+    };
+    setModels((prev) => prev.map((m) => (m.id === targetModel.id ? updatedModel : m)));
+    if (toggledPhoto && activeLightboxPhoto?.id === photoId) {
+      setActiveLightboxPhoto((prev) => (prev ? { ...prev, isVaulted: toggledPhoto!.isVaulted } : prev));
+    }
+    await pushModelToDatabase(updatedModel);
   };
 
-  const openSettingsModal = () => setSettingsModalOpen(true);
-  const closeSettingsModal = () => setSettingsModalOpen(false);
+  const togglePhotoFavorite = async (photoId: string, modelId?: string) => {
+    const targetModel =
+      (modelId ? models.find((m) => m.id === modelId) : undefined) ||
+      models.find((m) => (m.photos || []).some((p) => p.id === photoId));
+    if (!targetModel) return;
+    let toggledPhoto: Photo | null = null;
+    const updatedModel: Model = {
+      ...targetModel,
+      photos: (targetModel.photos || []).map((p) => {
+        if (p.id === photoId) {
+          toggledPhoto = { ...p, isFavorite: !p.isFavorite };
+          return toggledPhoto;
+        }
+        return p;
+      }),
+    };
+    setModels((prev) => prev.map((m) => (m.id === targetModel.id ? updatedModel : m)));
+    if (toggledPhoto && activeLightboxPhoto?.id === photoId) {
+      setActiveLightboxPhoto((prev) => (prev ? { ...prev, isFavorite: toggledPhoto!.isFavorite } : prev));
+    }
+    await pushModelToDatabase(updatedModel);
+  };
+
+  const toggleVideoVault = async (videoId: string, modelId?: string) => {
+    if (!vaultUnlocked) {
+      setVaultModalOpen(true);
+      return;
+    }
+    const targetModel =
+      (modelId ? models.find((m) => m.id === modelId) : undefined) ||
+      models.find((m) => (m.videos || []).some((v) => v.id === videoId));
+    if (!targetModel) return;
+    let toggledVideo: Video | null = null;
+    const updatedModel: Model = {
+      ...targetModel,
+      videos: (targetModel.videos || []).map((v) => {
+        if (v.id === videoId) {
+          toggledVideo = { ...v, isVaulted: !v.isVaulted };
+          return toggledVideo;
+        }
+        return v;
+      }),
+    };
+    setModels((prev) => prev.map((m) => (m.id === targetModel.id ? updatedModel : m)));
+    if (toggledVideo && activeVideo?.id === videoId) {
+      setActiveVideo((prev) => (prev ? { ...prev, isVaulted: toggledVideo!.isVaulted } : prev));
+    }
+    await pushModelToDatabase(updatedModel);
+  };
+
+  const toggleVideoFavorite = async (videoId: string, modelId?: string) => {
+    const targetModel =
+      (modelId ? models.find((m) => m.id === modelId) : undefined) ||
+      models.find((m) => (m.videos || []).some((v) => v.id === videoId));
+    if (!targetModel) return;
+    let toggledVideo: Video | null = null;
+    const updatedModel: Model = {
+      ...targetModel,
+      videos: (targetModel.videos || []).map((v) => {
+        if (v.id === videoId) {
+          toggledVideo = { ...v, isFavorite: !v.isFavorite };
+          return toggledVideo;
+        }
+        return v;
+      }),
+    };
+    setModels((prev) => prev.map((m) => (m.id === targetModel.id ? updatedModel : m)));
+    if (toggledVideo && activeVideo?.id === videoId) {
+      setActiveVideo((prev) => (prev ? { ...prev, isFavorite: toggledVideo!.isFavorite } : prev));
+    }
+    await pushModelToDatabase(updatedModel);
+  };
 
   const openVaultModal = () => setVaultModalOpen(true);
   const closeVaultModal = () => setVaultModalOpen(false);
@@ -956,6 +1046,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isDbSource,
         dbSyncStatus,
         navigate,
+        modelDetailVaultOnly,
+        setModelDetailVaultOnly,
+        modelDetailFavoriteOnly,
+        setModelDetailFavoriteOnly,
         refreshFromDatabase,
         seedDatabaseNow,
         setEditingModelId,
@@ -999,13 +1093,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lockVault,
         toggleModelVault,
         toggleModelFavorite,
-        appPin,
-        vaultPin,
-        lockTimeoutMinutes,
-        updateSettings,
-        settingsModalOpen,
-        openSettingsModal,
-        closeSettingsModal,
+        togglePhotoVault,
+        togglePhotoFavorite,
+        toggleVideoVault,
+        toggleVideoFavorite,
         vaultModalOpen,
         openVaultModal,
         closeVaultModal,

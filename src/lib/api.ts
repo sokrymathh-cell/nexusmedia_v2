@@ -331,36 +331,6 @@ export async function seedInitialDatabase(
 }
 
 /**
- * Fetch application settings from PostgreSQL
- */
-export async function fetchSettingsFromDb(): Promise<Record<string, string>> {
-  try {
-    const res = await fetch(`${API_BASE}/settings`, { headers: { Accept: 'application/json' } });
-    if (!res.ok) return { app_pin: '1234', vault_pin: '5678', lock_timeout_minutes: '30' };
-    return await res.json();
-  } catch {
-    return { app_pin: '1234', vault_pin: '5678', lock_timeout_minutes: '30' };
-  }
-}
-
-/**
- * Save application settings to PostgreSQL
- */
-export async function saveSettingsToDb(settings: Record<string, string | number>): Promise<boolean> {
-  try {
-    const res = await fetch(`${API_BASE}/settings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(settings),
-    });
-    const data = await res.json();
-    return data.success ?? res.ok;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Change listener for models (polling / fallback)
  */
 export function subscribeToModelsCollection(

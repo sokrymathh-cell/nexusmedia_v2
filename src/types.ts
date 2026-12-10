@@ -20,6 +20,8 @@ export interface Photo {
   modelAvatar?: string;
   aspectRatio?: 'square' | 'portrait' | 'landscape';
   likes?: number;
+  isVaulted?: boolean;
+  isFavorite?: boolean;
   createdAt?: string;
 }
 
@@ -39,6 +41,8 @@ export interface Video {
   views?: number;
   tags?: string[];
   description?: string;
+  isVaulted?: boolean;
+  isFavorite?: boolean;
   createdAt?: string;
 }
 

@@ -1,48 +1,40 @@
-import React, { useState, useMemo } from 'react';
-import { Film, Play, Users, ArrowRight, Flame, Image as ImageIcon, Heart, Clock } from 'lucide-react';
+import React, { useMemo } from 'react';
+import { Play, Users, Image as ImageIcon, Heart, Clock, Star, Shield } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { ModelCard } from '../components/ModelCard';
-import { resolveMediaUrl } from '../utils/helpers';
+import { resolveMediaUrl, resolveVideoCoverUrl } from '../utils/helpers';
 import { Photo, Video } from '../types';
 
 export const HomePage: React.FC = () => {
-  const { allVideos, allPhotos, models, navigate, openVideoPlayer, openLightbox, blurMode, vaultUnlocked } = useApp();
-  const [activeFilter, setActiveFilter] = useState<'all' | 'videos' | 'photos' | '4k' | 'recent'>('all');
-
-  const visibleModels = useMemo(() => {
-    return vaultUnlocked ? models : models.filter((m) => !m.isVaulted);
-  }, [models, vaultUnlocked]);
+  const {
+    allVideos,
+    allPhotos,
+    navigate,
+    openVideoPlayer,
+    openLightbox,
+    blurMode,
+    vaultUnlocked,
+    openVaultModal,
+    toggleVideoFavorite,
+    toggleVideoVault,
+    togglePhotoFavorite,
+    togglePhotoVault,
+  } = useApp();
 
   const featuredVideo = allVideos[0];
-  const spotlightModels = visibleModels.slice(0, 6);
 
   // Merged Media (Images & Videos) in one unified list
   const mergedMedia = useMemo(() => {
-    let videos = allVideos;
-    if (activeFilter === '4k') videos = allVideos.filter((v) => v.resolution?.includes('4K'));
-    if (activeFilter === 'recent') videos = allVideos.filter((v) => (v.year || 0) >= 2024);
-
-    let photos = allPhotos;
-
-    if (activeFilter === 'videos' || activeFilter === '4k' || activeFilter === 'recent') {
-      return videos.map((v) => ({ kind: 'video' as const, item: v, id: `vid-${v.id}` }));
-    }
-    if (activeFilter === 'photos') {
-      return photos.map((p) => ({ kind: 'photo' as const, item: p, id: `pho-${p.id}` }));
-    }
-
-    // Default 'all': Interleave videos and photos for unified merged stream
     const list: Array<
       | { kind: 'video'; item: Video; id: string }
       | { kind: 'photo'; item: Photo; id: string }
     > = [];
-    const maxLen = Math.max(videos.length, photos.length);
+    const maxLen = Math.max(allVideos.length, allPhotos.length);
     for (let i = 0; i < maxLen; i++) {
-      if (i < videos.length) list.push({ kind: 'video', item: videos[i], id: `vid-${videos[i].id}` });
-      if (i < photos.length) list.push({ kind: 'photo', item: photos[i], id: `pho-${photos[i].id}` });
+      if (i < allVideos.length) list.push({ kind: 'video', item: allVideos[i], id: `vid-${allVideos[i].id}` });
+      if (i < allPhotos.length) list.push({ kind: 'photo', item: allPhotos[i], id: `pho-${allPhotos[i].id}` });
     }
     return list;
-  }, [allVideos, allPhotos, activeFilter]);
+  }, [allVideos, allPhotos]);
 
   return (
     <div className="space-y-8 pb-12 animate-in fade-in duration-300">
@@ -51,7 +43,7 @@ export const HomePage: React.FC = () => {
         <div className="relative rounded-3xl overflow-hidden bg-zinc-900 border border-zinc-800/80 shadow-2xl group">
           <div className="relative w-full aspect-[4/3] sm:aspect-[16/9] md:aspect-[21/9] min-h-[260px] sm:min-h-[300px] md:min-h-[380px] bg-zinc-950 overflow-hidden">
             <img
-              src={featuredVideo.thumbnailUrl}
+              src={resolveVideoCoverUrl(featuredVideo)}
               alt={featuredVideo.title}
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover object-center opacity-60 group-hover:scale-105 group-hover:opacity-75 transition-all duration-700"
@@ -133,124 +125,12 @@ export const HomePage: React.FC = () => {
         </div>
       )}
 
-      {/* Top Performers Preview Carousel */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="p-2 rounded-xl bg-orange-500/10 text-orange-400 shrink-0">
-              <Flame className="w-5 h-5" />
-            </span>
-            <div className="min-w-0">
-              <h2 className="text-lg md:text-xl font-bold text-zinc-100">
-                Trending Talent
-              </h2>
-              <p className="text-xs text-zinc-400 truncate sm:whitespace-normal">
-                Popular performers and rising stars in the directory
-              </p>
-            </div>
-          </div>
-
-          <button
-            onClick={() => navigate('models')}
-            className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 group whitespace-nowrap shrink-0"
-          >
-            <span>View All Models ({visibleModels.length})</span>
-            <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4 md:gap-5">
-          {spotlightModels.map((model) => (
-            <ModelCard key={model.id} model={model} />
-          ))}
-        </div>
-      </section>
-
       {/* Video & Media Releases Grid Section */}
-      <section className="space-y-5 pt-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-zinc-800/80 pb-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 shrink-0">
-              <Film className="w-5 h-5" />
-            </span>
-            <div className="min-w-0">
-              <h2 className="text-lg md:text-xl font-bold text-zinc-100">
-                Media & Video Releases
-              </h2>
-              <p className="text-xs text-zinc-400">
-                Showing {mergedMedia.length} videos and photos merged in one feed
-              </p>
-            </div>
-          </div>
-
-          {/* Quick Filter Tabs & Explore All Button */}
-          <div className="flex items-center gap-3 w-full lg:w-auto min-w-0">
-            <div className="flex items-center gap-1.5 p-1 rounded-xl bg-zinc-900/90 border border-zinc-800 w-full sm:w-auto max-w-full overflow-x-auto">
-              <button
-                onClick={() => setActiveFilter('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeFilter === 'all'
-                    ? 'bg-zinc-800 text-white shadow-sm'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                All Media ({allVideos.length + allPhotos.length})
-              </button>
-              <button
-                onClick={() => setActiveFilter('videos')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeFilter === 'videos'
-                    ? 'bg-amber-500 text-zinc-950 font-bold shadow-sm'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                Videos ({allVideos.length})
-              </button>
-              <button
-                onClick={() => setActiveFilter('photos')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeFilter === 'photos'
-                    ? 'bg-cyan-500 text-zinc-950 font-bold shadow-sm'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                Photos ({allPhotos.length})
-              </button>
-              <button
-                onClick={() => setActiveFilter('4k')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeFilter === '4k'
-                    ? 'bg-emerald-500/20 text-emerald-400 shadow-sm'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                4K Ultra HD
-              </button>
-              <button
-                onClick={() => setActiveFilter('recent')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeFilter === 'recent'
-                    ? 'bg-zinc-800 text-white shadow-sm'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                Latest 2024
-              </button>
-            </div>
-
-            <button
-              onClick={() => navigate('videos')}
-              className="hidden sm:flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-bold border border-emerald-500/30 transition-all group cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <span>Explore All</span>
-              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
-            </button>
-          </div>
-        </div>
+      <section className="space-y-5">
 
         {/* Unified Grid (Videos & Photos Merged in One Div) */}
         {mergedMedia.length > 0 ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
             {mergedMedia.map((media) => {
               if (media.kind === 'video') {
                 const video = media.item;
@@ -258,10 +138,14 @@ export const HomePage: React.FC = () => {
                   <div
                     key={media.id}
                     onClick={() => openVideoPlayer(video)}
-                    className="group relative rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800/80 cursor-pointer aspect-[3/4] shadow-lg hover:shadow-2xl hover:border-amber-500/50 transition-all duration-300 hover:-translate-y-1"
+                    className={`group relative rounded-2xl overflow-hidden bg-zinc-900 border cursor-pointer aspect-[3/4] shadow-lg hover:shadow-2xl transition-all duration-300 hover:-translate-y-1 ${
+                      video.isVaulted
+                        ? 'border-emerald-500/60 hover:border-emerald-400'
+                        : 'border-zinc-800/80 hover:border-amber-500/50'
+                    }`}
                   >
                     <img
-                      src={resolveMediaUrl(video.thumbnailUrl) || 'https://images.unsplash.com/photo-1536240478700-b869070f9279?w=800&auto=format&fit=crop&q=80'}
+                      src={resolveVideoCoverUrl(video)}
                       alt={video.title}
                       referrerPolicy="no-referrer"
                       className={`w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-105 ${
@@ -270,17 +154,56 @@ export const HomePage: React.FC = () => {
                       loading="lazy"
                     />
 
-                    {/* Top Badges */}
-                    <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none z-10">
-                      <span className="px-2.5 py-1 rounded-lg bg-zinc-950/90 text-amber-400 border border-amber-500/40 font-mono text-[10px] font-bold flex items-center gap-1.5 shadow-md backdrop-blur-sm">
-                        <Play className="w-3 h-3 fill-amber-400" />
-                        <span>{video.code || 'VIDEO'}</span>
-                      </span>
-                      {video.resolution && (
-                        <span className="px-2 py-0.5 rounded-md bg-zinc-950/80 backdrop-blur-md border border-zinc-700/60 text-[10px] font-bold text-zinc-300 shadow-sm">
-                          {video.resolution}
+                    {/* Top Badges & Quick Star/Vault Actions */}
+                    <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none z-10">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="px-2.5 py-1 rounded-lg bg-zinc-950/90 text-amber-400 border border-amber-500/40 font-mono text-[10px] font-bold flex items-center gap-1.5 shadow-md backdrop-blur-sm truncate">
+                          <Play className="w-3 h-3 fill-amber-400 shrink-0" />
+                          <span className="truncate">{video.code || 'VIDEO'}</span>
                         </span>
-                      )}
+                        {video.resolution && (
+                          <span className="hidden sm:inline-block px-2 py-0.5 rounded-md bg-zinc-950/80 backdrop-blur-md border border-zinc-700/60 text-[10px] font-bold text-zinc-300 shadow-sm">
+                            {video.resolution}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="pointer-events-auto flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleVideoFavorite(video.id, video.modelId);
+                          }}
+                          className={`p-1.5 rounded-lg border transition-all shadow-md cursor-pointer ${
+                            video.isFavorite
+                              ? 'bg-amber-950/90 border-amber-500/60 text-amber-400 opacity-100'
+                              : 'bg-zinc-950/90 hover:bg-amber-500 border-zinc-700/80 hover:border-amber-400 text-zinc-300 hover:text-zinc-950 opacity-85 sm:opacity-0 sm:group-hover:opacity-100'
+                          }`}
+                          title={video.isFavorite ? 'Remove video from Favorites' : 'Add video to Favorites'}
+                        >
+                          <Star className={`w-3.5 h-3.5 ${video.isFavorite ? 'fill-amber-400 text-amber-400' : ''}`} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!vaultUnlocked) {
+                              openVaultModal();
+                            } else {
+                              toggleVideoVault(video.id, video.modelId);
+                            }
+                          }}
+                          className={`p-1.5 rounded-lg border transition-all shadow-md cursor-pointer ${
+                            video.isVaulted
+                              ? 'bg-emerald-950/90 border-emerald-500/60 text-emerald-400 opacity-100'
+                              : 'bg-zinc-950/90 hover:bg-emerald-500 border-zinc-700/80 hover:border-emerald-400 text-zinc-300 hover:text-zinc-950 opacity-85 sm:opacity-0 sm:group-hover:opacity-100'
+                          }`}
+                          title={!vaultUnlocked ? 'Unlock Vault' : video.isVaulted ? 'Remove video from Vault' : 'Add video to Vault'}
+                        >
+                          <Shield className={`w-3.5 h-3.5 ${video.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : ''}`} />
+                        </button>
+                      </div>
                     </div>
 
                     {/* Duration badge bottom-right */}
@@ -320,7 +243,11 @@ export const HomePage: React.FC = () => {
                 <div
                   key={media.id}
                   onClick={() => openLightbox(photo, photo.modelId)}
-                  className="group relative rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800/80 cursor-pointer aspect-[3/4] shadow-lg hover:shadow-2xl hover:border-cyan-500/50 transition-all duration-300 hover:-translate-y-1"
+                  className={`group relative rounded-2xl overflow-hidden bg-zinc-900 border cursor-pointer aspect-[3/4] shadow-lg hover:shadow-2xl transition-all duration-300 hover:-translate-y-1 ${
+                    photo.isVaulted
+                      ? 'border-emerald-500/60 hover:border-emerald-400'
+                      : 'border-zinc-800/80 hover:border-cyan-500/50'
+                  }`}
                 >
                   <img
                     src={resolveMediaUrl(photo.url)}
@@ -332,16 +259,49 @@ export const HomePage: React.FC = () => {
                     loading="lazy"
                   />
 
-                  {/* Top Badge Row */}
-                  <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none z-10">
+                  {/* Top Badge Row & Star/Vault Actions */}
+                  <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none z-10">
                     <span className="px-2.5 py-1 rounded-lg bg-zinc-950/90 text-cyan-400 border border-cyan-500/40 font-mono text-[10px] font-bold flex items-center gap-1.5 shadow-md backdrop-blur-sm">
                       <ImageIcon className="w-3 h-3" />
                       <span>PHOTO</span>
                     </span>
-                    <span className="px-2 py-0.5 rounded-md bg-zinc-950/80 backdrop-blur-md border border-zinc-700/60 text-[11px] font-bold text-rose-400 flex items-center gap-1 shadow-sm">
-                      <Heart className="w-3 h-3 fill-rose-400" />
-                      <span>{photo.likes || 120}</span>
-                    </span>
+
+                    <div className="pointer-events-auto flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          togglePhotoFavorite(photo.id, photo.modelId);
+                        }}
+                        className={`p-1.5 rounded-lg border transition-all shadow-md cursor-pointer ${
+                          photo.isFavorite
+                            ? 'bg-amber-950/90 border-amber-500/60 text-amber-400 opacity-100'
+                            : 'bg-zinc-950/90 hover:bg-amber-500 border-zinc-700/80 hover:border-amber-400 text-zinc-300 hover:text-zinc-950 opacity-85 sm:opacity-0 sm:group-hover:opacity-100'
+                        }`}
+                        title={photo.isFavorite ? 'Remove photo from Favorites' : 'Add photo to Favorites'}
+                      >
+                        <Star className={`w-3.5 h-3.5 ${photo.isFavorite ? 'fill-amber-400 text-amber-400' : ''}`} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!vaultUnlocked) {
+                            openVaultModal();
+                          } else {
+                            togglePhotoVault(photo.id, photo.modelId);
+                          }
+                        }}
+                        className={`p-1.5 rounded-lg border transition-all shadow-md cursor-pointer ${
+                          photo.isVaulted
+                            ? 'bg-emerald-950/90 border-emerald-500/60 text-emerald-400 opacity-100'
+                            : 'bg-zinc-950/90 hover:bg-emerald-500 border-zinc-700/80 hover:border-emerald-400 text-zinc-300 hover:text-zinc-950 opacity-85 sm:opacity-0 sm:group-hover:opacity-100'
+                        }`}
+                        title={!vaultUnlocked ? 'Unlock Vault' : photo.isVaulted ? 'Remove photo from Vault' : 'Add photo to Vault'}
+                      >
+                        <Shield className={`w-3.5 h-3.5 ${photo.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : ''}`} />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Bottom Gradient Hover Info */}

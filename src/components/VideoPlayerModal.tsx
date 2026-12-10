@@ -35,7 +35,9 @@ import {
   ChevronDown,
   ChevronUp,
   Layers,
-  Database
+  Database,
+  Star,
+  Shield
 } from 'lucide-react';
 import Hls from 'hls.js';
 import { useApp } from '../context/AppContext';
@@ -119,7 +121,11 @@ export const VideoPlayerModal: React.FC = () => {
     getModelById, 
     getStudioById, 
     allVideos, 
-    blurMode 
+    blurMode,
+    toggleVideoFavorite,
+    toggleVideoVault,
+    vaultUnlocked,
+    openVaultModal
   } = useApp();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -1482,6 +1488,44 @@ export const VideoPlayerModal: React.FC = () => {
                         <ThumbsUp className="w-4 h-4 rotate-180" />
                       </button>
                     </div>
+
+                    <button
+                      onClick={() => toggleVideoFavorite(activeVideo.id, activeVideo.modelId)}
+                      className={`flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs font-bold transition-all cursor-pointer ${
+                        activeVideo.isFavorite
+                          ? 'bg-amber-500 text-zinc-950 border-amber-400'
+                          : 'bg-[#272727] hover:bg-[#3f3f3f] text-amber-400 border-zinc-700/50'
+                      }`}
+                      title={activeVideo.isFavorite ? 'Remove video from Favorites' : 'Add video to Favorites'}
+                    >
+                      <Star className={`w-4 h-4 ${activeVideo.isFavorite ? 'fill-zinc-950' : ''}`} />
+                      <span>{activeVideo.isFavorite ? 'Starred' : 'Star'}</span>
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        if (!vaultUnlocked) {
+                          openVaultModal();
+                        } else {
+                          toggleVideoVault(activeVideo.id, activeVideo.modelId);
+                        }
+                      }}
+                      className={`flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs font-bold transition-all cursor-pointer ${
+                        activeVideo.isVaulted
+                          ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                          : 'bg-[#272727] hover:bg-[#3f3f3f] text-emerald-400 border-zinc-700/50'
+                      }`}
+                      title={
+                        !vaultUnlocked
+                          ? 'Unlock Vault to add/remove video from Vault'
+                          : activeVideo.isVaulted
+                          ? 'In Vault: Click to remove video'
+                          : 'Add video to Vault'
+                      }
+                    >
+                      <Shield className={`w-4 h-4 ${activeVideo.isVaulted ? 'fill-zinc-950' : ''}`} />
+                      <span>{activeVideo.isVaulted ? 'In Vault' : 'Vault'}</span>
+                    </button>
 
                     <button
                       onClick={handleShare}

@@ -41,6 +41,8 @@ export interface PhotoRecord {
   model_id: string;
   aspect_ratio?: string;
   likes?: number;
+  is_vaulted?: boolean;
+  is_favorite?: boolean;
   created_at?: string;
 }
 
@@ -58,6 +60,8 @@ export interface VideoRecord {
   model_id: string;
   studio_id?: string | null;
   views?: number;
+  is_vaulted?: boolean;
+  is_favorite?: boolean;
   created_at?: string;
 }
 
@@ -249,6 +253,8 @@ export class PhotoRepository {
         m.avatar_url as "modelAvatar",
         p.aspect_ratio as "aspectRatio",
         p.likes,
+        p.is_vaulted as "isVaulted",
+        p.is_favorite as "isFavorite",
         p.created_at as "createdAt"
       FROM photos p
       LEFT JOIN models m ON p.model_id = m.id
@@ -269,8 +275,8 @@ export class PhotoRepository {
       if (!p.url) continue;
       const photoId = p.id && !p.id.startsWith('temp-') ? p.id : `photo-${modelId}-${i}-${Date.now()}`;
       await runner.query(
-        `INSERT INTO photos (id, url, description, model_id, aspect_ratio, likes, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)`,
+        `INSERT INTO photos (id, url, description, model_id, aspect_ratio, likes, is_vaulted, is_favorite, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP)`,
         [
           photoId,
           p.url,
@@ -278,6 +284,8 @@ export class PhotoRepository {
           modelId,
           p.aspectRatio || 'portrait',
           p.likes || p.likesCount || 120,
+          Boolean(p.isVaulted),
+          Boolean(p.isFavorite),
         ]
       );
     }
@@ -318,6 +326,8 @@ export class VideoRepository {
         m.name as "modelName",
         m.avatar_url as "modelAvatar",
         v.views,
+        v.is_vaulted as "isVaulted",
+        v.is_favorite as "isFavorite",
         v.created_at as "createdAt"
       FROM videos v
       LEFT JOIN models m ON v.model_id = m.id
@@ -349,8 +359,8 @@ export class VideoRepository {
       const videoType = v.videoType || v.video_type || (isDbVideo ? 'Database' : (isLocal ? 'Local PC' : 'IF'));
 
       await runner.query(
-        `INSERT INTO videos (id, code, title, description, thumbnail_url, video_type, url, duration, year, resolution, model_id, studio_id, views, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CURRENT_TIMESTAMP)`,
+        `INSERT INTO videos (id, code, title, description, thumbnail_url, video_type, url, duration, year, resolution, model_id, studio_id, views, is_vaulted, is_favorite, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, CURRENT_TIMESTAMP)`,
         [
           videoId,
           v.code || `VID-${100 + i}`,
@@ -365,6 +375,8 @@ export class VideoRepository {
           modelId,
           studioId || v.studioId || null,
           v.views || v.viewsCount || 250,
+          Boolean(v.isVaulted),
+          Boolean(v.isFavorite),
         ]
       );
     }
@@ -454,8 +466,8 @@ export class ModelRepository {
     if (modelsRes.rows.length === 0) return [];
 
     const [photosRes, videosRes, socialsRes] = await Promise.all([
-      pool.query(`SELECT id, url, description, model_id as "modelId", aspect_ratio as "aspectRatio", likes, created_at as "createdAt" FROM photos ORDER BY created_at ASC`),
-      pool.query(`SELECT id, code, title, description, thumbnail_url as "thumbnailUrl", video_type as "videoType", url, duration, year, resolution, model_id as "modelId", studio_id as "studioId", views, created_at as "createdAt" FROM videos ORDER BY created_at ASC`),
+      pool.query(`SELECT id, url, description, model_id as "modelId", aspect_ratio as "aspectRatio", likes, is_vaulted as "isVaulted", is_favorite as "isFavorite", created_at as "createdAt" FROM photos ORDER BY created_at ASC`),
+      pool.query(`SELECT id, code, title, description, thumbnail_url as "thumbnailUrl", video_type as "videoType", url, duration, year, resolution, model_id as "modelId", studio_id as "studioId", views, is_vaulted as "isVaulted", is_favorite as "isFavorite", created_at as "createdAt" FROM videos ORDER BY created_at ASC`),
       pool.query(`SELECT id, model_id as "modelId", platform, label, url, custom_icon as "customIcon", created_at as "createdAt" FROM social_links ORDER BY created_at ASC`),
     ]);
 
@@ -524,8 +536,8 @@ export class ModelRepository {
     const m = modelRes.rows[0];
 
     const [photosRes, videosRes, socialsRes] = await Promise.all([
-      pool.query(`SELECT id, url, description, model_id as "modelId", aspect_ratio as "aspectRatio", likes, created_at as "createdAt" FROM photos WHERE model_id = $1`, [id]),
-      pool.query(`SELECT id, code, title, description, thumbnail_url as "thumbnailUrl", video_type as "videoType", url, duration, year, resolution, model_id as "modelId", studio_id as "studioId", views, created_at as "createdAt" FROM videos WHERE model_id = $1`, [id]),
+      pool.query(`SELECT id, url, description, model_id as "modelId", aspect_ratio as "aspectRatio", likes, is_vaulted as "isVaulted", is_favorite as "isFavorite", created_at as "createdAt" FROM photos WHERE model_id = $1`, [id]),
+      pool.query(`SELECT id, code, title, description, thumbnail_url as "thumbnailUrl", video_type as "videoType", url, duration, year, resolution, model_id as "modelId", studio_id as "studioId", views, is_vaulted as "isVaulted", is_favorite as "isFavorite", created_at as "createdAt" FROM videos WHERE model_id = $1`, [id]),
       pool.query(`SELECT id, model_id as "modelId", platform, label, url, custom_icon as "customIcon", created_at as "createdAt" FROM social_links WHERE model_id = $1`, [id]),
     ]);
 
@@ -578,6 +590,8 @@ export class ModelRepository {
           modelAvatar: avatarUrl,
           aspectRatio: p.aspectRatio || 'portrait',
           likes: p.likes || p.likesCount || 120,
+          isVaulted: Boolean(p.isVaulted),
+          isFavorite: Boolean(p.isFavorite),
           createdAt: p.createdAt || now,
         }));
 
@@ -612,6 +626,8 @@ export class ModelRepository {
             modelAvatar: avatarUrl,
             studioId: studioId || v.studioId || null,
             views: v.views || v.viewsCount || 250,
+            isVaulted: Boolean(v.isVaulted),
+            isFavorite: Boolean(v.isFavorite),
             createdAt: v.createdAt || now,
           };
         });

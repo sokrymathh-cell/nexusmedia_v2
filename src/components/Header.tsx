@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Eye, EyeOff, Search, Plus, ShieldCheck, Maximize, Minimize, Video, Database, RefreshCw, Clapperboard, Shield, Lock, Settings, AlertTriangle } from 'lucide-react';
+import { Eye, EyeOff, Search, Plus, ShieldCheck, Maximize, Minimize, Video, Database, RefreshCw, Clapperboard, Shield, Lock, AlertTriangle } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { findCatalogDuplicatePairs } from '../utils/modelSimilarity';
 
@@ -17,7 +17,6 @@ export const Header: React.FC = () => {
     refreshFromDatabase,
     vaultUnlocked,
     openVaultModal,
-    openSettingsModal,
     lockApp,
     models
   } = useApp();
@@ -232,16 +231,6 @@ export const Header: React.FC = () => {
             aria-label="Lock App Screen"
           >
             <Lock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          </button>
-
-          {/* Security & Lock Settings */}
-          <button
-            onClick={openSettingsModal}
-            className="p-1.5 sm:p-2 rounded-xl bg-zinc-900/90 text-zinc-400 hover:text-cyan-400 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 transition-all cursor-pointer"
-            title="Security & Lock Settings (PINs & Inactivity Timeout)"
-            aria-label="Settings"
-          >
-            <Settings className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
 
           {/* Quick Add Model/Media */}
