@@ -98,6 +98,12 @@ export interface Model {
 
 export type NavRoute = 'home' | 'videos' | 'models' | 'model-detail' | 'studios' | 'gallery' | 'reels' | 'admin' | 'vault' | 'favorites';
 
+export interface AppSettings {
+  appPin?: string;
+  vaultPin?: string;
+  lockTimeoutMinutes: number;
+}
+
 export interface FilterOptions {
   searchQuery: string;
   role: string;

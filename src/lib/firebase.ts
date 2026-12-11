@@ -10,6 +10,7 @@ export const PHOTOS_COLLECTION = 'photos';
 export const VIDEOS_COLLECTION = 'videos';
 export const SOCIAL_LINKS_COLLECTION = 'social_links';
 export const STUDIOS_COLLECTION = 'studios';
+export const SETTINGS_COLLECTION = 'settings';
 
 export enum OperationType {
   CREATE = 'create',

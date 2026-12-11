@@ -1,4 +1,4 @@
-import { Model, Photo, Video, SocialLink, Studio } from '../types';
+import { Model, Photo, Video, SocialLink, Studio, AppSettings } from '../types';
 
 const API_BASE = '/api';
 
@@ -327,6 +327,51 @@ export async function seedInitialDatabase(
     return { success: true, count: data.count || initialModels.length };
   } catch (err: any) {
     return { success: false, count: 0, error: err?.message || String(err) };
+  }
+}
+
+export interface SettingsApiResponse {
+  ok: boolean;
+  settings?: AppSettings;
+  persistent?: boolean;
+  error?: string;
+}
+
+export async function fetchSettingsFromDb(): Promise<SettingsApiResponse> {
+  try {
+    const data = await fetchJsonWithRetry<{
+      success: boolean;
+      settings: AppSettings;
+      persistent: boolean;
+    }>(`${API_BASE}/settings`, undefined, 1);
+    return {
+      ok: true,
+      settings: data.settings,
+      persistent: data.persistent,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Failed to fetch settings',
+    };
+  }
+}
+
+export async function verifyPinInDb(type: 'app' | 'vault', pin: string): Promise<boolean> {
+  try {
+    const data = await fetchJsonWithRetry<{ success: boolean; valid: boolean }>(
+      `${API_BASE}/settings/verify`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type, pin }),
+      },
+      1
+    );
+    return Boolean(data.success && data.valid);
+  } catch (err) {
+    console.error('Error verifying PIN from settings table:', err);
+    return false;
   }
 }
 

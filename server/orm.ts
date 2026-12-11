@@ -752,3 +752,237 @@ export class ModelRepository {
     return (res.rowCount ?? 0) > 0;
   }
 }
+
+export interface SettingRowRecord {
+  key: string;
+  value: string;
+  label: string;
+  description: string;
+  updatedAt: string;
+}
+
+export interface AppSettingsPayload {
+  appPin: string;
+  vaultPin: string;
+  lockTimeoutMinutes: number;
+}
+
+const DEFAULT_SETTING_ROWS: SettingRowRecord[] = [
+  {
+    key: 'app_pin',
+    value: '1234',
+    label: 'App Lock PIN',
+    description: 'PIN code required to unlock the application lock screen',
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    key: 'vault_pin',
+    value: '5678',
+    label: 'Vault PIN',
+    description: 'PIN code required to unlock the secure Vault and view vaulted items',
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    key: 'lock_timeout_minutes',
+    value: '30',
+    label: 'Auto-Lock Timeout (Minutes)',
+    description: 'Minutes of inactivity before the application automatically locks',
+    updatedAt: new Date().toISOString(),
+  },
+];
+
+const mockSettings = new Map<string, SettingRowRecord>(
+  DEFAULT_SETTING_ROWS.map((row) => [row.key, { ...row }])
+);
+let mockSettingsCustomized = false;
+
+const SETTING_META: Record<string, { label: string; description: string }> = {
+  app_pin: {
+    label: 'App Lock PIN',
+    description: 'PIN code required to unlock the application lock screen',
+  },
+  vault_pin: {
+    label: 'Vault PIN',
+    description: 'PIN code required to unlock the secure Vault and view vaulted items',
+  },
+  lock_timeout_minutes: {
+    label: 'Auto-Lock Timeout (Minutes)',
+    description: 'Minutes of inactivity before the application automatically locks',
+  },
+};
+
+export class SettingsRepository {
+  static async ensureDefaults(): Promise<void> {
+    if (isUsingMockDb()) {
+      for (const row of DEFAULT_SETTING_ROWS) {
+        if (!mockSettings.has(row.key)) {
+          mockSettings.set(row.key, { ...row });
+        }
+      }
+      return;
+    }
+
+    await pool.query(`
+      INSERT INTO settings (key, value)
+      VALUES
+        ('app_pin', '1234'),
+        ('vault_pin', '5678'),
+        ('lock_timeout_minutes', '30')
+      ON CONFLICT (key) DO NOTHING;
+    `);
+  }
+
+  static async findAll(): Promise<{
+    settings: AppSettingsPayload;
+    rows: SettingRowRecord[];
+    persistent: boolean;
+    customized: boolean;
+  }> {
+    await this.ensureDefaults();
+
+    if (isUsingMockDb()) {
+      const rows = Array.from(mockSettings.values());
+      const byKey = new Map(rows.map((r) => [r.key, r.value]));
+      return {
+        settings: {
+          appPin: byKey.get('app_pin') || '1234',
+          vaultPin: byKey.get('vault_pin') || '5678',
+          lockTimeoutMinutes: Math.max(1, Number(byKey.get('lock_timeout_minutes')) || 30),
+        },
+        rows,
+        persistent: false,
+        customized: mockSettingsCustomized,
+      };
+    }
+
+    const res = await pool.query(`
+      SELECT
+        key,
+        value,
+        updated_at as "updatedAt"
+      FROM settings
+      ORDER BY CASE key
+        WHEN 'app_pin' THEN 1
+        WHEN 'vault_pin' THEN 2
+        WHEN 'lock_timeout_minutes' THEN 3
+        ELSE 4
+      END, key ASC
+    `);
+
+    const rows: SettingRowRecord[] = res.rows.map((r) => {
+      const meta = SETTING_META[r.key];
+      return {
+        key: r.key,
+        value: String(r.value ?? ''),
+        label: meta?.label || r.key,
+        description: meta?.description || '',
+        updatedAt: r.updatedAt ? new Date(r.updatedAt).toISOString() : new Date().toISOString(),
+      };
+    });
+    const byKey = new Map(rows.map((r) => [r.key, r.value]));
+
+    return {
+      settings: {
+        appPin: byKey.get('app_pin') || '1234',
+        vaultPin: byKey.get('vault_pin') || '5678',
+        lockTimeoutMinutes: Math.max(1, Number(byKey.get('lock_timeout_minutes')) || 30),
+      },
+      rows,
+      persistent: true,
+      customized: true,
+    };
+  }
+
+  static async updateSettings(updates: {
+    appPin?: string;
+    vaultPin?: string;
+    lockTimeoutMinutes?: number;
+  }): Promise<{
+    settings: AppSettingsPayload;
+    rows: SettingRowRecord[];
+    persistent: boolean;
+    customized: boolean;
+  }> {
+    await this.ensureDefaults();
+
+    const entries: Array<{ key: string; value: string; label: string; description: string }> = [];
+
+    if (updates.appPin !== undefined) {
+      entries.push({
+        key: 'app_pin',
+        value: String(updates.appPin).trim(),
+        label: 'App Lock PIN',
+        description: 'PIN code required to unlock the application lock screen',
+      });
+    }
+    if (updates.vaultPin !== undefined) {
+      entries.push({
+        key: 'vault_pin',
+        value: String(updates.vaultPin).trim(),
+        label: 'Vault PIN',
+        description: 'PIN code required to unlock the secure Vault and view vaulted items',
+      });
+    }
+    if (updates.lockTimeoutMinutes !== undefined) {
+      const clamped = Math.min(1440, Math.max(1, Math.round(Number(updates.lockTimeoutMinutes) || 30)));
+      entries.push({
+        key: 'lock_timeout_minutes',
+        value: String(clamped),
+        label: 'Auto-Lock Timeout (Minutes)',
+        description: 'Minutes of inactivity before the application automatically locks',
+      });
+    }
+
+    if (isUsingMockDb()) {
+      const now = new Date().toISOString();
+      for (const item of entries) {
+        mockSettings.set(item.key, {
+          key: item.key,
+          value: item.value,
+          label: item.label,
+          description: item.description,
+          updatedAt: now,
+        });
+      }
+      if (entries.length > 0) {
+        mockSettingsCustomized = true;
+      }
+      return this.findAll();
+    }
+
+    for (const item of entries) {
+      await pool.query(
+        `INSERT INTO settings (key, value, updated_at)
+         VALUES ($1, $2, CURRENT_TIMESTAMP)
+         ON CONFLICT (key) DO UPDATE SET
+           value = EXCLUDED.value,
+           updated_at = CURRENT_TIMESTAMP`,
+        [item.key, item.value]
+      );
+    }
+
+    return this.findAll();
+  }
+
+  static async verifyPin(type: 'app' | 'vault', pin: string): Promise<boolean> {
+    const cleanPin = String(pin || '').trim();
+    if (!cleanPin) return false;
+
+    const key = type === 'vault' ? 'vault_pin' : 'app_pin';
+
+    if (isUsingMockDb()) {
+      await this.ensureDefaults();
+      const stored = mockSettings.get(key)?.value;
+      return Boolean(stored && cleanPin === stored.trim());
+    }
+
+    let res = await pool.query('SELECT value FROM settings WHERE key = $1 LIMIT 1', [key]);
+    if (res.rows.length === 0) {
+      await this.ensureDefaults();
+      res = await pool.query('SELECT value FROM settings WHERE key = $1 LIMIT 1', [key]);
+    }
+    const stored = res.rows[0]?.value;
+    return typeof stored === 'string' && cleanPin === stored.trim();
+  }
+}
+

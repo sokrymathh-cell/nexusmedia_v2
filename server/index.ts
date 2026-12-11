@@ -10,7 +10,8 @@ import {
   StudioRepository, 
   PhotoRepository, 
   VideoRepository, 
-  SocialLinkRepository 
+  SocialLinkRepository,
+  SettingsRepository
 } from './orm.js';
 import { INITIAL_MODELS, INITIAL_STUDIOS } from '../src/data/mockData.js';
 
@@ -1575,6 +1576,8 @@ app.delete('/api/db-videos/:id', async (req, res) => {
 // Helper to seed initial data if database is empty
 async function seedIfEmpty() {
   try {
+    await SettingsRepository.ensureDefaults();
+
     if (isUsingMockDb()) {
       const existingModels = await ModelRepository.findAll();
       if (existingModels.length === 0) {
@@ -1783,6 +1786,90 @@ app.post('/api/social-links', async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
+
+// 6b. Settings Table API (app_pin, vault_pin, lock_timeout_minutes)
+app.get('/api/settings', async (req, res) => {
+  try {
+    const result = await SettingsRepository.findAll();
+    res.json({
+      success: true,
+      settings: {
+        lockTimeoutMinutes: result.settings.lockTimeoutMinutes,
+      },
+      persistent: result.persistent,
+    });
+  } catch (err: any) {
+    console.error('Failed to fetch settings:', err);
+    res.status(500).json({ success: false, error: err?.message || 'Failed to load settings' });
+  }
+});
+
+app.post('/api/settings/verify', async (req, res) => {
+  try {
+    const type = req.body?.type === 'vault' ? 'vault' : 'app';
+    const pin = String(req.body?.pin || '').trim();
+    const valid = await SettingsRepository.verifyPin(type, pin);
+    res.json({ success: true, valid });
+  } catch (err: any) {
+    console.error('Failed to verify PIN from settings table:', err);
+    res.status(500).json({ success: false, valid: false, error: err?.message || 'Failed to verify PIN' });
+  }
+});
+
+const handleUpdateSettings = async (req: express.Request, res: express.Response) => {
+  try {
+    const { appPin, vaultPin, lockTimeoutMinutes } = req.body || {};
+    const updates: { appPin?: string; vaultPin?: string; lockTimeoutMinutes?: number } = {};
+
+    if (appPin !== undefined) {
+      const cleanAppPin = String(appPin).trim();
+      if (cleanAppPin.length < 4 || cleanAppPin.length > 8 || /\s/.test(cleanAppPin)) {
+        return res.status(400).json({
+          success: false,
+          error: 'App PIN must be 4 to 8 characters with no spaces.',
+        });
+      }
+      updates.appPin = cleanAppPin;
+    }
+
+    if (vaultPin !== undefined) {
+      const cleanVaultPin = String(vaultPin).trim();
+      if (cleanVaultPin.length < 4 || cleanVaultPin.length > 8 || /\s/.test(cleanVaultPin)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Vault PIN must be 4 to 8 characters with no spaces.',
+        });
+      }
+      updates.vaultPin = cleanVaultPin;
+    }
+
+    if (lockTimeoutMinutes !== undefined) {
+      const parsedTimeout = Number(lockTimeoutMinutes);
+      if (!Number.isFinite(parsedTimeout) || parsedTimeout < 1 || parsedTimeout > 1440) {
+        return res.status(400).json({
+          success: false,
+          error: 'Auto-lock timeout must be between 1 and 1440 minutes.',
+        });
+      }
+      updates.lockTimeoutMinutes = parsedTimeout;
+    }
+
+    const result = await SettingsRepository.updateSettings(updates);
+    res.json({
+      success: true,
+      settings: {
+        lockTimeoutMinutes: result.settings.lockTimeoutMinutes,
+      },
+      persistent: result.persistent,
+    });
+  } catch (err: any) {
+    console.error('Failed to update settings:', err);
+    res.status(500).json({ success: false, error: err?.message || 'Failed to update settings' });
+  }
+};
+
+app.put('/api/settings', handleUpdateSettings);
+app.post('/api/settings', handleUpdateSettings);
 
 // Auto-fetch website icon & site metadata for social links
 app.get('/api/site-icon', async (req, res) => {

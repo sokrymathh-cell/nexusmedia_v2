@@ -16,7 +16,7 @@ const poolConfig: pg.PoolConfig = process.env.DATABASE_URL
       connectionString: process.env.DATABASE_URL,
       max: 20,
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 10000,
+      connectionTimeoutMillis: 15000,
     }
   : {
       host: process.env.PG_HOST || 'localhost',
@@ -49,7 +49,7 @@ export async function initDatabase(): Promise<void> {
   let client: pg.PoolClient | undefined;
   try {
     const connectPromise = pool.connect();
-    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('PostgreSQL connection timeout (sandbox network restriction)')), 8000));
+    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('PostgreSQL connection timeout (sandbox network restriction)')), 15000));
     client = (await Promise.race([connectPromise, timeoutPromise])) as pg.PoolClient;
     
     console.log('🔗 Connected to PostgreSQL (nexusmedia)... checking & initializing tables...');
@@ -172,6 +172,25 @@ export async function initDatabase(): Promise<void> {
         data BYTEA NOT NULL,
         updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
       );
+    `);
+
+    // 8. Settings Table (application & vault PINs and preferences)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS settings (
+        key VARCHAR(100) PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await client.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP;`);
+
+    await client.query(`
+      INSERT INTO settings (key, value)
+      VALUES
+        ('app_pin', '1234'),
+        ('vault_pin', '5678'),
+        ('lock_timeout_minutes', '30')
+      ON CONFLICT (key) DO NOTHING;
     `);
 
     // Add is_vaulted and is_favorite columns to models, photos, and videos if missing

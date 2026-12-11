@@ -7,20 +7,27 @@ export const VaultUnlockModal: React.FC = () => {
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
 
   if (!vaultModalOpen) return null;
 
-  const handleUnlock = (e: React.FormEvent) => {
+  const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
-    const success = unlockVault(pin);
-    if (success) {
-      setPin('');
-      setError(false);
-      closeVaultModal();
-      navigate('vault');
-    } else {
-      setError(true);
-      setPin('');
+    if (isVerifying) return;
+    setIsVerifying(true);
+    try {
+      const success = await unlockVault(pin);
+      if (success) {
+        setPin('');
+        setError(false);
+        closeVaultModal();
+        navigate('vault');
+      } else {
+        setError(true);
+        setPin('');
+      }
+    } finally {
+      setIsVerifying(false);
     }
   };
 
@@ -96,9 +103,10 @@ export const VaultUnlockModal: React.FC = () => {
 
             <button
               type="submit"
-              className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-zinc-950 font-bold text-xs transition-colors shadow-lg shadow-emerald-600/20 cursor-pointer"
+              disabled={isVerifying}
+              className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-zinc-950 font-bold text-xs transition-colors shadow-lg shadow-emerald-600/20 cursor-pointer disabled:opacity-60"
             >
-              Unlock Vault
+              {isVerifying ? 'Verifying...' : 'Unlock Vault'}
             </button>
           </form>
         )}

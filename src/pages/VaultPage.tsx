@@ -59,15 +59,23 @@ export const VaultPage: React.FC = () => {
     return () => window.removeEventListener('click', close);
   }, [openMenuPhotoId]);
 
-  const handleInPageUnlock = (e: React.FormEvent) => {
+  const [isVerifyingPin, setIsVerifyingPin] = useState(false);
+
+  const handleInPageUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
-    const success = unlockVault(pinInput);
-    if (success) {
-      setPinInput('');
-      setUnlockError(false);
-    } else {
-      setUnlockError(true);
-      setPinInput('');
+    if (isVerifyingPin) return;
+    setIsVerifyingPin(true);
+    try {
+      const success = await unlockVault(pinInput);
+      if (success) {
+        setPinInput('');
+        setUnlockError(false);
+      } else {
+        setUnlockError(true);
+        setPinInput('');
+      }
+    } finally {
+      setIsVerifyingPin(false);
     }
   };
 
@@ -245,9 +253,10 @@ export const VaultPage: React.FC = () => {
 
             <button
               type="submit"
-              className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-zinc-950 font-bold text-xs transition-colors shadow-lg shadow-emerald-600/20 cursor-pointer"
+              disabled={isVerifyingPin}
+              className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-zinc-950 font-bold text-xs transition-colors shadow-lg shadow-emerald-600/20 cursor-pointer disabled:opacity-60"
             >
-              Unlock Vault Directory
+              {isVerifyingPin ? 'Verifying...' : 'Unlock Vault Directory'}
             </button>
           </form>
 

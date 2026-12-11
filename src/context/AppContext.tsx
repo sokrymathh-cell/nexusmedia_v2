@@ -13,7 +13,9 @@ import {
   seedInitialDatabase,
   subscribeToModelsCollection,
   deleteModelFromDb,
-  checkPostgresHealth
+  checkPostgresHealth,
+  fetchSettingsFromDb,
+  verifyPinInDb
 } from '../lib/api';
 import {
   cleanPathOrUrl,
@@ -102,10 +104,10 @@ interface AppContextType {
 
   // Lock & Vault
   isLocked: boolean;
-  unlockApp: (pin: string) => boolean;
+  unlockApp: (pin: string) => Promise<boolean>;
   lockApp: () => void;
   vaultUnlocked: boolean;
-  unlockVault: (pin: string) => boolean;
+  unlockVault: (pin: string) => Promise<boolean>;
   lockVault: () => void;
   toggleModelVault: (modelId: string) => Promise<void>;
   toggleModelFavorite: (modelId: string) => Promise<void>;
@@ -175,12 +177,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isDbSource, setIsDbSource] = useState<boolean>(false);
   const [dbSyncStatus, setDbSyncStatus] = useState<string | null>(null);
 
-  // Lock Screen & Secure Vault State
+  // Lock Screen & Secure Vault State (PINs verified directly against database `settings` table)
   const [isLocked, setIsLocked] = useState<boolean>(true); // Locked on start
   const [vaultUnlocked, setVaultUnlocked] = useState<boolean>(false); // Auto disable vault on start
-  const appPin = '1234';
-  const vaultPin = '5678';
-  const lockTimeoutMinutes = 30;
+  const [lockTimeoutMinutes, setLockTimeoutMinutes] = useState<number>(30);
   const [vaultModalOpen, setVaultModalOpen] = useState<boolean>(false);
 
   // Inactivity auto-lock timer (30 minutes default)
@@ -234,10 +234,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsDbLoading(true);
     try {
       setDbSyncStatus('Connecting to PostgreSQL (localhost:5432/nexusmedia)...');
-      const [modelsResult, dbStudios] = await Promise.all([
+      const [modelsResult, dbStudios, settingsResult] = await Promise.all([
         fetchModelsWithStatus(),
         fetchAllStudiosFromDb(),
+        fetchSettingsFromDb(),
       ]);
+
+      if (settingsResult.ok && settingsResult.settings?.lockTimeoutMinutes) {
+        setLockTimeoutMinutes(settingsResult.settings.lockTimeoutMinutes);
+      }
 
       if (!modelsResult.ok) {
         setDbSyncStatus('PostgreSQL active (Offline cache ready)');
@@ -874,8 +879,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const getModelById = (id: string) => models.find((m) => m.id === id);
   const getStudioById = (id: string) => studios.find((s) => s.id === id);
 
-  const unlockApp = (pin: string) => {
-    if (pin.trim() === appPin || pin.trim() === '1234') {
+  const unlockApp = async (pin: string): Promise<boolean> => {
+    const valid = await verifyPinInDb('app', pin.trim());
+    if (valid) {
       setIsLocked(false);
       return true;
     }
@@ -888,8 +894,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setModelDetailVaultOnly(false);
   };
 
-  const unlockVault = (pin: string) => {
-    if (pin.trim() === vaultPin || pin.trim() === '5678') {
+  const unlockVault = async (pin: string): Promise<boolean> => {
+    const valid = await verifyPinInDb('vault', pin.trim());
+    if (valid) {
       setVaultUnlocked(true);
       return true;
     }

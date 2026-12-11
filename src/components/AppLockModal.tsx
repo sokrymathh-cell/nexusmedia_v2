@@ -7,18 +7,25 @@ export const AppLockModal: React.FC = () => {
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
 
   if (!isLocked) return null;
 
-  const handleUnlock = (e: React.FormEvent) => {
+  const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
-    const success = unlockApp(pin);
-    if (success) {
-      setPin('');
-      setError(false);
-    } else {
-      setError(true);
-      setPin('');
+    if (isVerifying) return;
+    setIsVerifying(true);
+    try {
+      const success = await unlockApp(pin);
+      if (success) {
+        setPin('');
+        setError(false);
+      } else {
+        setError(true);
+        setPin('');
+      }
+    } finally {
+      setIsVerifying(false);
     }
   };
 
@@ -72,9 +79,10 @@ export const AppLockModal: React.FC = () => {
 
           <button
             type="submit"
-            className="w-full py-3 rounded-2xl bg-cyan-600 hover:bg-cyan-500 text-zinc-950 font-bold text-sm transition-colors shadow-lg shadow-cyan-600/20 cursor-pointer"
+            disabled={isVerifying}
+            className="w-full py-3 rounded-2xl bg-cyan-600 hover:bg-cyan-500 text-zinc-950 font-bold text-sm transition-colors shadow-lg shadow-cyan-600/20 cursor-pointer disabled:opacity-60"
           >
-            Unlock Application
+            {isVerifying ? 'Verifying...' : 'Unlock Application'}
           </button>
         </form>
       </div>
