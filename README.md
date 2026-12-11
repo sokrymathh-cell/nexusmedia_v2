@@ -34,3 +34,8 @@ To use them after cloning:
 2,Install PM2 globally once (npm install -g pm2), 
 3,since npm run deploy, npm run stop:bg, and npm run logs rely on pm2.
 Configure your .env with your PostgreSQL settings (DATABASE_URL or PG_HOST, PG_PORT, PG_DATABASE, PG_USER, PG_PASSWORD).
+
+npm install
+npm run build
+C:\nginx\nssm.exe restart nexusmedia_v2
+Get-Service nexusmedia_v2
