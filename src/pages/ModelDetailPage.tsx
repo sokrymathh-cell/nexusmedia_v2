@@ -1133,11 +1133,6 @@ export const ModelDetailPage: React.FC = () => {
                     <span>Local PC</span>
                   </span>
                 )}
-                {photo.isFavorite && (
-                  <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-400 text-[10px] font-bold shadow-md flex items-center gap-1">
-                    <Star className="w-3 h-3 fill-amber-400" />
-                  </span>
-                )}
                 {photo.isVaulted && (
                   <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/60 text-emerald-400 text-[10px] font-bold shadow-md flex items-center gap-1">
                     <Shield className="w-3 h-3 fill-emerald-400/20" />
@@ -1418,12 +1413,6 @@ export const ModelDetailPage: React.FC = () => {
               </span>
             )}
 
-            {video.isFavorite && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-400 text-[10px] font-bold shadow-md flex items-center">
-                <Star className="w-3 h-3 fill-amber-400" />
-              </span>
-            )}
-
             {video.isVaulted && (
               <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/60 text-emerald-400 text-[10px] font-bold shadow-md flex items-center">
                 <Shield className="w-3 h-3 fill-emerald-400/20" />
@@ -1642,12 +1631,6 @@ export const ModelDetailPage: React.FC = () => {
               <span className="px-2 py-0.5 rounded bg-amber-500/90 text-zinc-950 text-[10px] font-bold shadow-md backdrop-blur-sm flex items-center gap-1">
                 <HardDrive className="w-3 h-3" />
                 <span>Local</span>
-              </span>
-            )}
-
-            {photo.isFavorite && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-400 text-[10px] font-bold shadow-md flex items-center">
-                <Star className="w-3 h-3 fill-amber-400" />
               </span>
             )}
 

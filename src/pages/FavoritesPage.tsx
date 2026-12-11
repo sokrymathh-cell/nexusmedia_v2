@@ -1,5 +1,5 @@
-import React, { useState, useMemo } from 'react';
-import { Star, Search, ArrowUpDown, Plus, Users, Video as VideoIcon, Image as ImageIcon, Shield, LayoutGrid, Maximize2 } from 'lucide-react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Star, Search, ArrowUpDown, Plus, Users, Video as VideoIcon, Image as ImageIcon, Shield, LayoutGrid, Maximize2, MoreVertical } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ModelCard } from '../components/ModelCard';
 import { VideoCard } from '../components/VideoCard';
@@ -27,6 +27,14 @@ export const FavoritesPage: React.FC = () => {
   const [selectedNationality, setSelectedNationality] = useState('All');
   const [selectedStudio, setSelectedStudio] = useState('All');
   const [sortBy, setSortBy] = useState<'name' | 'year' | 'rating' | 'photos'>('name');
+  const [openMenuPhotoId, setOpenMenuPhotoId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openMenuPhotoId) return;
+    const close = () => setOpenMenuPhotoId(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [openMenuPhotoId]);
 
   const favoriteModels = useMemo(() => {
     return models.filter(
@@ -151,97 +159,147 @@ export const FavoritesPage: React.FC = () => {
     setSelectedStudio('All');
   };
 
-  const renderPhotoCard = (photo: Photo) => (
-    <div
-      key={photo.id}
-      onClick={() => openLightbox(photo, photo.modelId)}
-      className={`group relative aspect-[3/4] rounded-2xl overflow-hidden bg-zinc-900 border cursor-pointer transition-all duration-300 hover:-translate-y-1 hover:shadow-xl hover:shadow-black/60 ${
-        photo.isVaulted
-          ? 'border-emerald-500/50 hover:border-emerald-400'
-          : 'border-zinc-800/80 hover:border-amber-500/50'
-      }`}
-    >
-      <img
-        src={resolveMediaUrl(photo.url)}
-        alt={photo.description || photo.modelName || 'Favorite Photo'}
-        referrerPolicy="no-referrer"
-        loading="lazy"
-        className={`w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-105 ${
-          blurMode ? 'blur-active-media' : ''
+  const renderPhotoCard = (photo: Photo) => {
+    const isMenuOpen = openMenuPhotoId === photo.id;
+    return (
+      <div
+        key={photo.id}
+        onClick={() => openLightbox(photo, photo.modelId)}
+        className={`group relative aspect-[3/4] rounded-2xl bg-zinc-900 border cursor-pointer transition-all duration-300 hover:-translate-y-1 hover:shadow-xl hover:shadow-black/60 ${
+          isMenuOpen ? 'z-30 overflow-visible' : 'overflow-hidden'
+        } ${
+          photo.isVaulted
+            ? 'border-emerald-500/50 hover:border-emerald-400'
+            : 'border-zinc-800/80 hover:border-amber-500/50'
         }`}
-      />
-      <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-transparent to-zinc-950/30 opacity-80 group-hover:opacity-100 transition-opacity" />
-
-      {/* Quick Action Icons */}
-      <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 z-10">
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            togglePhotoFavorite(photo.id, photo.modelId);
-          }}
-          className={`p-1.5 rounded-xl backdrop-blur-md border transition-all cursor-pointer ${
-            photo.isFavorite
-              ? 'bg-amber-500/90 border-amber-400 text-zinc-950 shadow-md shadow-amber-500/20'
-              : 'bg-zinc-950/75 border-zinc-700/70 text-zinc-300 hover:text-amber-400 opacity-90 sm:opacity-0 sm:group-hover:opacity-100'
+      >
+        <img
+          src={resolveMediaUrl(photo.url)}
+          alt={photo.description || photo.modelName || 'Favorite Photo'}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          className={`w-full h-full rounded-2xl object-cover object-center transition-transform duration-500 group-hover:scale-105 ${
+            blurMode ? 'blur-active-media' : ''
           }`}
-          title={photo.isFavorite ? 'Remove photo from Favorites' : 'Add photo to Favorites'}
+        />
+        <div className="absolute inset-0 rounded-2xl bg-gradient-to-t from-zinc-950/90 via-transparent to-zinc-950/30 opacity-80 group-hover:opacity-100 transition-opacity" />
+
+        {/* Three-Dot Action Menu */}
+        <div
+          className="absolute top-2.5 right-2.5 z-20"
+          onClick={(e) => e.stopPropagation()}
         >
-          <Star className={`w-3.5 h-3.5 ${photo.isFavorite ? 'fill-zinc-950' : ''}`} />
-        </button>
-
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (!vaultUnlocked) {
-              openVaultModal();
-            } else {
-              togglePhotoVault(photo.id, photo.modelId);
-            }
-          }}
-          className={`p-1.5 rounded-xl backdrop-blur-md border transition-all cursor-pointer ${
-            photo.isVaulted
-              ? 'bg-emerald-500/90 border-emerald-400 text-zinc-950 shadow-md shadow-emerald-500/20'
-              : 'bg-zinc-950/75 border-zinc-700/70 text-zinc-300 hover:text-emerald-400 opacity-90 sm:opacity-0 sm:group-hover:opacity-100'
-          }`}
-          title={
-            !vaultUnlocked
-              ? 'Unlock Vault to add/remove photo from Vault'
-              : photo.isVaulted
-              ? 'In Vault: Click to remove photo from Vault'
-              : 'Add photo to Vault'
-          }
-        >
-          <Shield className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
-      {/* Expand indicator */}
-      <div className="absolute top-2.5 left-2.5 p-1.5 rounded-xl bg-zinc-950/70 border border-zinc-700/70 text-zinc-300 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
-        <Maximize2 className="w-3.5 h-3.5" />
-      </div>
-
-      {/* Bottom Info */}
-      <div className="absolute bottom-0 inset-x-0 p-3 flex flex-col gap-0.5">
-        {photo.modelName && (
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              if (photo.modelId) navigate('model-detail', photo.modelId);
+              setOpenMenuPhotoId((prev) => (prev === photo.id ? null : photo.id));
             }}
-            className="text-left text-xs font-bold text-amber-300 hover:text-amber-200 truncate transition-colors cursor-pointer"
+            className={`p-1.5 rounded-xl border backdrop-blur-md transition-all shadow-md cursor-pointer ${
+              isMenuOpen
+                ? 'bg-zinc-800 border-amber-500/60 text-white'
+                : 'bg-zinc-950/85 hover:bg-zinc-800 border-zinc-700/80 text-zinc-200 hover:text-white'
+            }`}
+            title="Photo actions"
           >
-            {photo.modelName}
+            <MoreVertical className="w-4 h-4" />
           </button>
-        )}
-        {photo.description && (
-          <p className="text-[11px] text-zinc-300 line-clamp-1">{photo.description}</p>
-        )}
+
+          {isMenuOpen && (
+            <div className="absolute right-0 top-9 w-48 py-1.5 rounded-xl bg-zinc-950/95 backdrop-blur-xl border border-zinc-700/90 shadow-2xl z-40 flex flex-col text-left">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  togglePhotoFavorite(photo.id, photo.modelId);
+                  setOpenMenuPhotoId(null);
+                }}
+                className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-amber-300 transition-colors cursor-pointer"
+              >
+                <Star className={`w-3.5 h-3.5 ${photo.isFavorite ? 'fill-amber-400 text-amber-400' : 'text-amber-400'}`} />
+                <span>{photo.isFavorite ? 'Remove Favorite' : 'Add to Favorites'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenMenuPhotoId(null);
+                  if (!vaultUnlocked) {
+                    openVaultModal();
+                  } else {
+                    togglePhotoVault(photo.id, photo.modelId);
+                  }
+                }}
+                className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-emerald-300 transition-colors cursor-pointer"
+              >
+                <Shield className={`w-3.5 h-3.5 ${photo.isVaulted ? 'fill-emerald-400/20 text-emerald-400' : 'text-emerald-400'}`} />
+                <span>
+                  {!vaultUnlocked
+                    ? 'Unlock Vault'
+                    : photo.isVaulted
+                    ? 'Remove from Vault'
+                    : 'Add to Vault'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenMenuPhotoId(null);
+                  openLightbox(photo, photo.modelId);
+                }}
+                className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-white transition-colors cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5 text-zinc-400" />
+                <span>View Fullscreen</span>
+              </button>
+
+              {photo.modelId && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMenuPhotoId(null);
+                    navigate('model-detail', photo.modelId);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium flex items-center gap-2.5 text-zinc-200 hover:bg-zinc-800/80 hover:text-cyan-300 transition-colors cursor-pointer"
+                >
+                  <Users className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>View Performer</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Expand indicator */}
+        <div className="absolute top-2.5 left-2.5 p-1.5 rounded-xl bg-zinc-950/70 border border-zinc-700/70 text-zinc-300 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
+          <Maximize2 className="w-3.5 h-3.5" />
+        </div>
+
+        {/* Bottom Info */}
+        <div className="absolute bottom-0 inset-x-0 p-3 flex flex-col gap-0.5">
+          {photo.modelName && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (photo.modelId) navigate('model-detail', photo.modelId);
+              }}
+              className="text-left text-xs font-bold text-amber-300 hover:text-amber-200 truncate transition-colors cursor-pointer"
+            >
+              {photo.modelName}
+            </button>
+          )}
+          {photo.description && (
+            <p className="text-[11px] text-zinc-300 line-clamp-1">{photo.description}</p>
+          )}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const showModelsSection = activeTab === 'models';
   const showVideosSection = activeTab === 'all' || activeTab === 'videos';

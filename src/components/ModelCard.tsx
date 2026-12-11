@@ -96,26 +96,15 @@ export const ModelCard: React.FC<ModelCardProps> = ({
           : 'border-zinc-800/80 hover:border-emerald-500/50 hover:shadow-emerald-500/15'
       }`}
     >
-      {/* Top-Left Passive Status Badges */}
-      {(model.isVaulted || (showVaultMediaCounts && hasVaultedMedia) || model.isFavorite || (showFavoriteMediaCounts && hasFavoriteMedia)) && (
+      {/* Top-Left Passive Vault Badge */}
+      {(model.isVaulted || (showVaultMediaCounts && hasVaultedMedia)) && (
         <div className="absolute top-2.5 left-2.5 sm:top-3 sm:left-3 flex items-center gap-1 z-10 pointer-events-none flex-wrap max-w-[calc(100%-3.75rem)]">
-          {(model.isFavorite || (showFavoriteMediaCounts && hasFavoriteMedia)) && (
-            <span className="px-1.5 py-1 rounded-lg bg-amber-950/90 border border-amber-500/60 text-amber-400 text-[10px] font-bold shadow-md flex items-center gap-1">
-              <Star className={`w-3 h-3 ${model.isFavorite ? 'fill-amber-400 text-amber-400' : 'fill-amber-400/20 text-amber-300'}`} />
-              {showFavoriteMediaCounts && !model.isFavorite && hasFavoriteMedia && (
-                <span className="hidden sm:inline">Star Media</span>
-              )}
+          <span className="px-1.5 py-1 rounded-lg bg-emerald-950/90 border border-emerald-500/60 text-emerald-400 text-[10px] font-bold shadow-md flex items-center gap-1">
+            <Shield className="w-3 h-3 fill-emerald-400/20 text-emerald-400" />
+            <span className="hidden sm:inline">
+              {model.isVaulted ? 'Vault' : 'Vault Media'}
             </span>
-          )}
-
-          {(model.isVaulted || (showVaultMediaCounts && hasVaultedMedia)) && (
-            <span className="px-1.5 py-1 rounded-lg bg-emerald-950/90 border border-emerald-500/60 text-emerald-400 text-[10px] font-bold shadow-md flex items-center gap-1">
-              <Shield className="w-3 h-3 fill-emerald-400/20 text-emerald-400" />
-              <span className="hidden sm:inline">
-                {model.isVaulted ? 'Vault' : 'Vault Media'}
-              </span>
-            </span>
-          )}
+          </span>
         </div>
       )}
 

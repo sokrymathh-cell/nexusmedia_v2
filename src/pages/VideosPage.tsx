@@ -1571,11 +1571,6 @@ export const VideosPage: React.FC = () => {
                           <span>DB</span>
                         </span>
                       )}
-                      {video.isFavorite && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-400 text-[10px] font-bold shadow-md flex items-center">
-                          <Star className="w-3 h-3 fill-amber-400" />
-                        </span>
-                      )}
                       {video.isVaulted && (
                         <span className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/60 text-emerald-400 text-[10px] font-bold shadow-md flex items-center">
                           <Shield className="w-3 h-3 fill-emerald-400/20" />
@@ -1779,11 +1774,6 @@ export const VideosPage: React.FC = () => {
                       <span className="px-1.5 py-0.5 rounded bg-emerald-500/90 text-zinc-950 text-[9px] font-bold flex items-center gap-0.5 shadow-sm">
                         <Database className="w-2.5 h-2.5" />
                         <span>DB</span>
-                      </span>
-                    )}
-                    {video.isFavorite && (
-                      <span className="px-1 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-400 shadow-sm flex items-center">
-                        <Star className="w-2.5 h-2.5 fill-amber-400" />
                       </span>
                     )}
                     {video.isVaulted && (
@@ -2013,12 +2003,6 @@ export const VideosPage: React.FC = () => {
                         <span className="px-2 py-0.5 rounded-lg bg-amber-500 text-zinc-950 font-bold text-[10px] flex items-center gap-1 shadow-md">
                           <HardDrive className="w-3 h-3" />
                           <span>Local PC</span>
-                        </span>
-                      )}
-
-                      {video.isFavorite && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-amber-400 text-[10px] font-bold shadow-md flex items-center">
-                          <Star className="w-3 h-3 fill-amber-400" />
                         </span>
                       )}
 
