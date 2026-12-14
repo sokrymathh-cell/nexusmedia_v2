@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Eye, EyeOff, Search, Plus, ShieldCheck, Maximize, Minimize, Video, Database, RefreshCw, Clapperboard, Shield, Lock, AlertTriangle } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { findCatalogDuplicatePairs } from '../utils/modelSimilarity';
@@ -21,6 +21,8 @@ export const Header: React.FC = () => {
     models
   } = useApp();
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showVersion, setShowVersion] = useState(false);
+  const versionRef = useRef<HTMLDivElement | null>(null);
 
   const duplicateSummary = useMemo(() => {
     const pairs = findCatalogDuplicatePairs(models, vaultUnlocked);
@@ -36,6 +38,26 @@ export const Header: React.FC = () => {
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
   }, []);
+
+  useEffect(() => {
+    if (!showVersion) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (versionRef.current && !versionRef.current.contains(event.target as Node)) {
+        setShowVersion(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowVersion(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showVersion]);
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -244,9 +266,33 @@ export const Header: React.FC = () => {
             <span className="hidden lg:inline">Add Media</span>
           </button>
 
-          {/* User Profile avatar */}
-          <div className="hidden xl:flex w-8 h-8 rounded-full bg-gradient-to-tr from-zinc-700 to-zinc-800 border border-zinc-700 items-center justify-center text-xs font-bold text-zinc-300 shadow shrink-0">
-            AD
+          {/* User Profile avatar & Version popover */}
+          <div ref={versionRef} className="relative hidden xl:flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowVersion((prev) => !prev)}
+              className={`w-8 h-8 rounded-full bg-gradient-to-tr from-zinc-700 to-zinc-800 border flex items-center justify-center text-xs font-bold shadow shrink-0 transition-all cursor-pointer ${
+                showVersion
+                  ? 'border-emerald-500/60 text-white ring-2 ring-emerald-500/20'
+                  : 'border-zinc-700 text-zinc-300 hover:border-zinc-500 hover:text-white'
+              }`}
+              title="View Version (V1.1.1)"
+              aria-label="Show application version"
+              aria-expanded={showVersion}
+            >
+              AD
+            </button>
+
+            {showVersion && (
+              <div className="absolute right-0 top-full mt-2 z-50 min-w-[160px] rounded-xl bg-zinc-900/95 backdrop-blur-md border border-zinc-700/80 shadow-xl shadow-black/50 p-3 animate-in fade-in duration-150">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[11px] font-medium text-zinc-400">Version</span>
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-xs font-mono font-bold text-emerald-400">
+                    V1.1.1
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
