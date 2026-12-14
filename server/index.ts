@@ -46,6 +46,8 @@ for (const sub of ['images', 'videos']) {
 
 async function persistProjectUploadToDb(relativeWebPath: string, mimeType: string, buffer: Buffer): Promise<void> {
   if (isUsingMockDb() || !relativeWebPath || !buffer?.length) return;
+  // Avoid buffering very large video files (> 50MB) into Neon BYTEA queries
+  if (buffer.length > 50 * 1024 * 1024) return;
   const cleanRel = relativeWebPath.replace(/^\/+uploads\//, '').replace(/^\/+/, '');
   try {
     await pool.query(
@@ -491,15 +493,61 @@ app.get('/api/video/check', (req, res) => {
   }
 });
 
+let cachedWindowsInteractive: boolean | null = null;
+
+function isLoopbackIp(ip?: string | null): boolean {
+  if (!ip) return false;
+  const normalized = ip.trim().replace(/^::ffff:/, '').toLowerCase();
+  return normalized === '127.0.0.1' || normalized === '::1' || normalized === 'localhost';
+}
+
+function isLoopbackRequest(req: express.Request): boolean {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (forwarded) {
+    const firstHop = String(Array.isArray(forwarded) ? forwarded[0] : forwarded)
+      .split(',')[0]
+      .trim();
+    if (!isLoopbackIp(firstHop)) {
+      return false;
+    }
+  }
+  const remote = req.socket?.remoteAddress || req.ip || '';
+  return isLoopbackIp(remote);
+}
+
+function checkWindowsUserInteractive(): Promise<boolean> {
+  if (process.platform !== 'win32') {
+    return Promise.resolve(false);
+  }
+  if (cachedWindowsInteractive !== null) {
+    return Promise.resolve(cachedWindowsInteractive);
+  }
+  return new Promise((resolve) => {
+    exec(
+      'powershell.exe -NoProfile -NonInteractive -Command "[Environment]::UserInteractive"',
+      { encoding: 'utf8', timeout: 4000 },
+      (err, stdout) => {
+        if (err) {
+          cachedWindowsInteractive = false;
+          return resolve(false);
+        }
+        const isInteractive = stdout.trim().toLowerCase() === 'true';
+        cachedWindowsInteractive = isInteractive;
+        return resolve(isInteractive);
+      }
+    );
+  });
+}
+
 // Helper: Open Native Windows File Picker via PowerShell System.Windows.Forms.OpenFileDialog
 function pickFileNativeWindows(options: {
   initialDir?: string;
   title?: string;
   filter?: string;
   type?: 'video' | 'image' | 'all';
-}): Promise<string | null> {
+}): Promise<{ status: 'ok' | 'cancelled' | 'unsupported' | 'error'; filePath?: string; error?: string }> {
   if (process.platform !== 'win32') {
-    return Promise.resolve(null);
+    return Promise.resolve({ status: 'unsupported' });
   }
   return new Promise((resolve) => {
     let filterStr = 'Video Files (*.mp4;*.mkv;*.webm;*.mov;*.avi;*.ts;*.m4v;*.flv;*.wmv)|*.mp4;*.mkv;*.webm;*.mov;*.avi;*.ts;*.m4v;*.flv;*.wmv|All Files (*.*)|*.*';
@@ -523,6 +571,10 @@ function pickFileNativeWindows(options: {
     }
 
     const psScript = `
+if (-not [Environment]::UserInteractive) {
+    Write-Output "__UNSUPPORTED__"
+    exit 0
+}
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 $f = New-Object System.Windows.Forms.OpenFileDialog
@@ -537,23 +589,55 @@ $f.Multiselect = $false
 $f.RestoreDirectory = $true
 $result = $f.ShowDialog()
 if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
-    Write-Output $f.FileName
+    Write-Output ("__OK__:" + $f.FileName)
+} elseif ($result -eq [System.Windows.Forms.DialogResult]::Cancel) {
+    Write-Output "__CANCELLED__"
+} else {
+    Write-Output "__UNSUPPORTED__"
 }
 `;
 
     const buffer = Buffer.from(psScript, 'utf16le');
     const encoded = buffer.toString('base64');
 
-    exec(`powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encoded}`, { encoding: 'utf8' }, (err, stdout) => {
-      if (err) {
-        console.warn('Native file picker error:', err);
-        return resolve(null);
+    exec(
+      `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encoded}`,
+      { encoding: 'utf8', timeout: 120000 },
+      (err, stdout) => {
+        if (err) {
+          console.warn('Native file picker error:', err);
+          return resolve({ status: 'error', error: err.message });
+        }
+        const out = stdout.trim();
+        if (out.startsWith('__OK__:')) {
+          const pickedPath = out.slice('__OK__:'.length).trim();
+          return resolve(pickedPath ? { status: 'ok', filePath: pickedPath } : { status: 'cancelled' });
+        }
+        if (out === '__CANCELLED__') {
+          return resolve({ status: 'cancelled' });
+        }
+        if (out === '__UNSUPPORTED__' || !out) {
+          return resolve({ status: 'unsupported' });
+        }
+        return resolve({ status: 'ok', filePath: out });
       }
-      const filePath = stdout.trim();
-      resolve(filePath || null);
-    });
+    );
   });
 }
+
+app.get(['/api/video/pick-file/status', '/api/media/pick-file/status'], async (req, res) => {
+  try {
+    const isWin = process.platform === 'win32';
+    const isLocal = isLoopbackRequest(req);
+    const isInteractive = isWin && isLocal ? await checkWindowsUserInteractive() : false;
+    return res.json({
+      nativeSupported: Boolean(isWin && isLocal && isInteractive),
+      platform: process.platform,
+    });
+  } catch {
+    return res.json({ nativeSupported: false, platform: process.platform });
+  }
+});
 
 // Native Windows File Picker Endpoint (Opens Windows OpenFileDialog to get 100% accurate full path)
 app.all(['/api/video/pick-file', '/api/media/pick-file'], async (req, res) => {
@@ -562,16 +646,24 @@ app.all(['/api/video/pick-file', '/api/media/pick-file'], async (req, res) => {
     const title = (req.body?.title || req.query.title || 'Select Video File from Local PC') as string;
     const type = (req.body?.type || req.query.type || 'video') as 'video' | 'image' | 'all';
 
-    if (process.platform !== 'win32') {
+    if (process.platform !== 'win32' || !isLoopbackRequest(req) || !(await checkWindowsUserInteractive())) {
       return res.json({ success: false, unsupported: true, cancelled: false });
     }
 
-    const selectedPath = await pickFileNativeWindows({ initialDir, title, type });
-    if (!selectedPath) {
+    const picked = await pickFileNativeWindows({ initialDir, title, type });
+    if (picked.status === 'cancelled') {
       return res.json({ success: false, cancelled: true });
     }
+    if (picked.status !== 'ok' || !picked.filePath) {
+      return res.json({
+        success: false,
+        unsupported: true,
+        cancelled: false,
+        error: picked.error || 'Native file picker is unavailable in this environment',
+      });
+    }
 
-    const resolved = resolveLocalPath(selectedPath) || selectedPath;
+    const resolved = resolveLocalPath(picked.filePath) || picked.filePath;
     let sizeFormatted = '0 MB';
     let sizeBytes = 0;
     let mimeType = getMimeType(resolved);
@@ -593,7 +685,7 @@ app.all(['/api/video/pick-file', '/api/media/pick-file'], async (req, res) => {
     });
   } catch (err: any) {
     console.error('Error opening native file picker:', err);
-    return res.status(500).json({ success: false, error: err?.message });
+    return res.json({ success: false, unsupported: true, cancelled: false, error: err?.message });
   }
 });
 
@@ -735,6 +827,100 @@ app.post(
     } catch (err: any) {
       console.error('Raw file upload error:', err);
       return res.status(500).json({ success: false, error: err?.message || 'Failed to upload file' });
+    }
+  }
+);
+
+// Chunked binary upload API for large videos behind Nginx / Cloud Run request size limits
+app.post(
+  '/api/upload/chunk',
+  express.raw({ type: '*/*', limit: '20mb' }),
+  async (req, res) => {
+    try {
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!buffer.length) {
+        return res.status(400).json({ success: false, error: 'Empty chunk payload' });
+      }
+
+      const uploadId = String(req.query.uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      const chunkIndex = Number(req.query.chunkIndex);
+      const totalChunks = Number(req.query.totalChunks);
+      if (!uploadId || !Number.isInteger(chunkIndex) || !Number.isInteger(totalChunks) || totalChunks < 1 || chunkIndex < 0 || chunkIndex >= totalChunks) {
+        return res.status(400).json({ success: false, error: 'Invalid chunk metadata' });
+      }
+
+      const tmpRoot = path.resolve(uploadsDir, '.tmp');
+      const chunkDir = path.resolve(tmpRoot, uploadId);
+      if (!chunkDir.startsWith(tmpRoot + path.sep)) {
+        return res.status(400).json({ success: false, error: 'Invalid uploadId' });
+      }
+      if (!fs.existsSync(chunkDir)) {
+        fs.mkdirSync(chunkDir, { recursive: true });
+      }
+
+      const chunkPath = path.join(chunkDir, `chunk-${String(chunkIndex).padStart(6, '0')}`);
+      fs.writeFileSync(chunkPath, buffer);
+
+      if (chunkIndex < totalChunks - 1) {
+        return res.json({ success: true, completed: false, chunkIndex, totalChunks });
+      }
+
+      const rawName = String(req.query.fileName || 'upload.bin').trim();
+      const modelName = req.query.modelName ? String(req.query.modelName) : '';
+      const cleanBase = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_') || 'upload.bin';
+      const safeName = `${Date.now()}-${cleanBase}`;
+      const isVideo = getMimeType(safeName).startsWith('video/');
+      const subFolder = isVideo ? 'videos' : 'images';
+
+      let targetDir = path.resolve(uploadsDir, subFolder);
+      if (modelName && modelName.trim()) {
+        const cleanModel = modelName.trim().replace(/[^a-zA-Z0-9._-]/g, '_').toLowerCase();
+        targetDir = path.resolve(uploadsDir, 'models', cleanModel, subFolder);
+      }
+      if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+      }
+
+      const filePath = path.join(targetDir, safeName);
+      const fd = fs.openSync(filePath, 'w');
+      let totalSize = 0;
+      try {
+        for (let i = 0; i < totalChunks; i++) {
+          const partPath = path.join(chunkDir, `chunk-${String(i).padStart(6, '0')}`);
+          if (!fs.existsSync(partPath)) {
+            throw new Error(`Missing upload chunk ${i + 1}/${totalChunks}`);
+          }
+          const partBuf = fs.readFileSync(partPath);
+          fs.writeSync(fd, partBuf);
+          totalSize += partBuf.length;
+        }
+      } finally {
+        fs.closeSync(fd);
+        try {
+          fs.rmSync(chunkDir, { recursive: true, force: true });
+        } catch {}
+      }
+
+      const relativeWebPath = path.relative(uploadsDir, filePath).replace(/\\/g, '/');
+      const mimeType = getMimeType(safeName);
+      if (totalSize <= 50 * 1024 * 1024) {
+        await persistProjectUploadToDb(relativeWebPath, mimeType, fs.readFileSync(filePath));
+      }
+
+      return res.json({
+        success: true,
+        completed: true,
+        url: `/uploads/${relativeWebPath}`,
+        streamUrl: isVideo ? `/api/video?path=${encodeURIComponent(filePath)}` : `/uploads/${relativeWebPath}`,
+        relativePath: `/uploads/${relativeWebPath}`,
+        filePath,
+        fileName: safeName,
+        sizeBytes: totalSize,
+        mimeType,
+      });
+    } catch (err: any) {
+      console.error('Chunked file upload error:', err);
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to upload video chunks' });
     }
   }
 );

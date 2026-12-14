@@ -323,7 +323,19 @@ export interface NativePickResult {
   sizeFormatted?: string;
   mimeType?: string;
   cancelled?: boolean;
+  unsupported?: boolean;
   error?: string;
+}
+
+export async function checkNativeFilePickerAvailable(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/video/pick-file/status');
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(data?.nativeSupported);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -364,6 +376,7 @@ export async function pickLocalFileViaNativeDialog(options?: {
     console.warn('Native file picker call failed:', err);
     return {
       success: false,
+      unsupported: true,
       error: err?.message || 'Native picker error',
     };
   }
@@ -930,26 +943,70 @@ export interface ProjectVideoUploadResult {
   sizeBytes: number;
 }
 
+async function parseJsonResponseSafely(res: Response): Promise<any> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    const snippet = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    throw new Error(snippet || `Upload failed with HTTP ${res.status}`);
+  }
+}
+
 /**
- * Uploads a video file directly as binary to the project /uploads folder via /api/upload/raw and captures a cover frame.
+ * Uploads a video file directly as binary to the project /uploads folder (using chunked upload for large files) and captures a cover frame.
  */
 export async function uploadVideoFileToProjectFolder(file: File, modelName?: string): Promise<ProjectVideoUploadResult> {
   const { coverDataUrl, duration } = await captureVideoCoverAndDuration(file);
 
-  const params = new URLSearchParams({ fileName: file.name });
-  if (modelName && modelName.trim()) {
-    params.set('modelName', modelName.trim());
-  }
+  const CHUNK_SIZE = 4 * 1024 * 1024; // 4MB keeps each request well below Nginx/Cloud Run body limits
+  let data: any;
 
-  const res = await fetch(`/api/upload/raw?${params.toString()}`, {
-    method: 'POST',
-    headers: { 'Content-Type': file.type || 'application/octet-stream' },
-    body: file,
-  });
+  if (file.size > CHUNK_SIZE) {
+    const uploadId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      const start = chunkIndex * CHUNK_SIZE;
+      const end = Math.min(file.size, start + CHUNK_SIZE);
+      const chunk = file.slice(start, end);
+      const params = new URLSearchParams({
+        uploadId,
+        chunkIndex: String(chunkIndex),
+        totalChunks: String(totalChunks),
+        fileName: file.name,
+      });
+      if (modelName && modelName.trim()) {
+        params.set('modelName', modelName.trim());
+      }
+      const res = await fetch(`/api/upload/chunk?${params.toString()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: chunk,
+      });
+      const chunkJson = await parseJsonResponseSafely(res);
+      if (!res.ok || !chunkJson?.success) {
+        throw new Error(chunkJson?.error || `Failed uploading video chunk ${chunkIndex + 1}/${totalChunks}`);
+      }
+      if (chunkIndex === totalChunks - 1) {
+        data = chunkJson;
+      }
+    }
+  } else {
+    const params = new URLSearchParams({ fileName: file.name });
+    if (modelName && modelName.trim()) {
+      params.set('modelName', modelName.trim());
+    }
 
-  const data = await res.json();
-  if (!res.ok || !data.success) {
-    throw new Error(data?.error || 'Failed uploading video file to project folder');
+    const res = await fetch(`/api/upload/raw?${params.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      body: file,
+    });
+
+    data = await parseJsonResponseSafely(res);
+    if (!res.ok || !data?.success) {
+      throw new Error(data?.error || 'Failed uploading video file to project folder');
+    }
   }
 
   let coverUrl = coverDataUrl;

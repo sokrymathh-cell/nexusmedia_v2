@@ -51,6 +51,7 @@ import {
   persistCoverForVideoSource,
   resolveVideoCoverUrl,
   pickLocalFileViaNativeDialog,
+  checkNativeFilePickerAvailable,
   ProjectUploadFile
 } from '../utils/helpers';
 import { VideoCard } from '../components/VideoCard';
@@ -181,6 +182,7 @@ export const ModelDetailPage: React.FC = () => {
   const [showAddVideoInput, setShowAddVideoInput] = useState(false);
   const [isSubmittingVideo, setIsSubmittingVideo] = useState(false);
   const [uploadingDbRowId, setUploadingDbRowId] = useState<string | null>(null);
+  const [uploadingLocalRowId, setUploadingLocalRowId] = useState<string | null>(null);
   const [isBatchUploadingDb, setIsBatchUploadingDb] = useState(false);
   const [capturingCoverRowId, setCapturingCoverRowId] = useState<string | null>(null);
   const [dbUploadError, setDbUploadError] = useState<string | null>(null);
@@ -191,6 +193,20 @@ export const ModelDetailPage: React.FC = () => {
   const singleRowThumbnailInputRef = useRef<HTMLInputElement>(null);
   const activeBrowseVideoRowIdRef = useRef<string | null>(null);
   const activeBrowseThumbnailRowIdRef = useRef<string | null>(null);
+  const canUseNativePickerRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!showAddVideoInput) return;
+    let active = true;
+    checkNativeFilePickerAvailable().then((supported) => {
+      if (active) {
+        canUseNativePickerRef.current = supported;
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [showAddVideoInput]);
 
   // Edit Video Modal State
   const [editingVideo, setEditingVideo] = useState<Video | null>(null);
@@ -594,14 +610,14 @@ export const ModelDetailPage: React.FC = () => {
 
   const handleBrowseSingleRowVideo = async (rowId: string) => {
     activeBrowseVideoRowIdRef.current = rowId;
+    setDbUploadError(null);
     const targetRow = videoRows.find(r => r.id === rowId);
     if (targetRow?.videoType === 'Database') {
-      setDbUploadError(null);
       singleRowDbVideoFileInputRef.current?.click();
       return;
     }
 
-    if (targetRow?.videoType === 'Local PC') {
+    if (targetRow?.videoType === 'Local PC' && canUseNativePickerRef.current) {
       const nativePicked = await pickLocalFileViaNativeDialog({
         title: 'Select Local PC Video File',
         type: 'video',
@@ -637,6 +653,9 @@ export const ModelDetailPage: React.FC = () => {
       }
       if (nativePicked.cancelled) {
         return;
+      }
+      if (nativePicked.unsupported || !nativePicked.success) {
+        canUseNativePickerRef.current = false;
       }
     }
 
@@ -707,6 +726,8 @@ export const ModelDetailPage: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file || !activeBrowseVideoRowIdRef.current) return;
     const rowId = activeBrowseVideoRowIdRef.current;
+    setUploadingLocalRowId(rowId);
+    setDbUploadError(null);
     try {
       const uploaded = await uploadVideoFileToProjectFolder(file, model?.name);
       const cleanTitle = file.name.replace(/\.[^/.]+$/, '');
@@ -721,9 +742,11 @@ export const ModelDetailPage: React.FC = () => {
           videoType: 'Local PC',
         };
       }));
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed uploading single row video file:', err);
+      setDbUploadError(err?.message || 'Failed uploading local video file.');
     } finally {
+      setUploadingLocalRowId(null);
       if (e.target) e.target.value = '';
     }
   };
@@ -3162,7 +3185,7 @@ export const ModelDetailPage: React.FC = () => {
                       {(row.videoType === 'Local PC' || row.videoType === 'Database') && (
                         <button
                           type="button"
-                          disabled={uploadingDbRowId === row.id}
+                          disabled={uploadingDbRowId === row.id || uploadingLocalRowId === row.id}
                           onClick={() => handleBrowseSingleRowVideo(row.id)}
                           className={`text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
                             row.videoType === 'Database'
@@ -3170,7 +3193,7 @@ export const ModelDetailPage: React.FC = () => {
                               : 'text-amber-400 hover:text-amber-300'
                           }`}
                         >
-                          {uploadingDbRowId === row.id ? (
+                          {uploadingDbRowId === row.id || uploadingLocalRowId === row.id ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
                           ) : row.videoType === 'Database' ? (
                             <Database className="w-3 h-3" />
@@ -3180,6 +3203,8 @@ export const ModelDetailPage: React.FC = () => {
                           <span>
                             {uploadingDbRowId === row.id
                               ? 'Uploading to PostgreSQL...'
+                              : uploadingLocalRowId === row.id
+                              ? 'Uploading PC Video...'
                               : row.videoType === 'Database'
                               ? 'Upload Video to DB...'
                               : 'Browse PC Video...'}
